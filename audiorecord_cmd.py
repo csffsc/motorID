@@ -160,7 +160,7 @@ def main():
         if not args.icao:
             args.icao = None
         elif not args.icao.isalnum() or len(args.icao) > 10:
-            raise ValueError("ICAO code must be alphanumeric and no more than 10 characters")
+            parser.error("--icao must be alphanumeric and no more than 10 characters")
     
     # Create recorder instance
     recorder = ContinuousRecorder(filename=args.filename, duration=args.duration, icao=args.icao)

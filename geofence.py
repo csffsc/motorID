@@ -131,7 +131,15 @@ def monitor_network():
     print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}\n")
     
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.connect((DUMP1090_HOST, DUMP1090_PORT))
+    # OSError covers ConnectionRefusedError (feed down) and socket.gaierror
+    # (host such as "sdrpi" not resolvable) — both are routine in the field.
+    try:
+        sock.connect((DUMP1090_HOST, DUMP1090_PORT))
+    except OSError as e:
+        print(f"Could not connect to {DUMP1090_HOST}:{DUMP1090_PORT}: {e}")
+        print("Is readsb/dump1090 running and serving SBS1 on this port?")
+        sock.close()
+        sys.exit(1)
     
     buffer = ""
     try:
@@ -153,9 +161,11 @@ def monitor_network():
                 if len(parts) > 14 and parts[0] == 'MSG' and parts[1] == '3':
                     icao = parts[4]
                     flight = parts[10].strip() or "N/A"
-                    altitude = int(parts[11]) if parts[11] else 0
-                    
+
                     try:
+                        # Parse inside the try so a single malformed field skips
+                        # only this line instead of killing the monitor loop.
+                        altitude = int(parts[11]) if parts[11] else 0
                         lat = float(parts[14])
                         lon = float(parts[15])
                         
