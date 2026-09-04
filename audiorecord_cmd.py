@@ -126,8 +126,15 @@ class ContinuousRecorder:
         else:
             normalized_audio = full_audio
             
-        # Scale to 32-bit range [-2147483648, 2147483647]
-        scaled_audio = (normalized_audio * 2147483647).astype(np.int32)
+        # Scale to 32-bit range [-2147483648, 2147483647].
+        # Use float64: in float32, 2147483647 rounds up to 2147483648, so a peak
+        # sample of +1.0 overflows int32 (wrapping to -2147483648). Clip guards
+        # both endpoints before the cast.
+        scaled_audio = np.clip(
+            normalized_audio.astype(np.float64) * 2147483647.0,
+            -2147483648.0,
+            2147483647.0,
+        ).astype(np.int32)
         
         # Save to WAV file
         with wave.open(self.filename, 'w') as wf:
