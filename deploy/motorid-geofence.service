@@ -1,0 +1,14 @@
+[Unit]
+Description=motorID geofence ADS-B capture
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sdr/Code/motorID
+ExecStart=/home/sdr/Code/motorID/.venv/bin/python geofence.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
