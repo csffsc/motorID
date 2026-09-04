@@ -1,15 +1,36 @@
 #!/usr/bin/env python3
-# /home/tallpines/Code/dump10902/dump1090
+# dump10902/dump1090
 # ./dump1090 --interactive --net
-import socket
 import math
+import os
+import socket
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime
 
-DUMP1090_HOST = "localhost"
-DUMP1090_PORT = 30003  # SBS1 format port
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+AUDIORECORD_CMD = os.path.join(SCRIPT_DIR, "audiorecord_cmd.py")
+
+
+def _default_dump1090_host() -> str:
+    if sys.platform == "darwin":
+        return "sdrpi"
+    return "localhost"
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+DUMP1090_HOST = os.environ.get("DUMP1090_HOST", _default_dump1090_host())
+DUMP1090_PORT = int(os.environ.get("DUMP1090_PORT", "30003"))
+# Linux field box has the stick and mic. macOS is for watching the stream.
+RECORD_AUDIO = _env_flag("MOTORID_RECORD", default=sys.platform != "darwin")
 
 #42.518000, -71.108000
 FENCE_CENTER_LAT = 42.52862
@@ -40,6 +61,9 @@ def trigger_action(icao, flight, lat, lon, altitude):
     print(f"🚨 GEOFENCE BREACH DETECTED!")
     print(f"   ICAO: {icao}, Flight: {flight}")
     print(f"   Position: {lat:.4f}, {lon:.4f}, Altitude: {altitude}ft")
+    if not RECORD_AUDIO:
+        print("   Skipping audio (MOTORID_RECORD is off; typical on macOS).")
+        return
     print("   Initiating audio recording...")
     
     # Run audiorecord_cmd.py in a separate thread with sequential execution
@@ -56,13 +80,20 @@ def trigger_action(icao, flight, lat, lon, altitude):
             time.sleep(0.1)  # Brief pause before checking again
         
         try:
-            print(f"   Executing: /home/tallpines/Code/motorID/.venv/bin/python main.py --duration {WAV_RECORDING_SECONDS}")
-            result = subprocess.run([
-                "/home/tallpines/Code/motorID/.venv/bin/python", 
-                "audiorecord_cmd.py", 
-                "--duration", str(WAV_RECORDING_SECONDS),
-                "--icao", str(icao)
-            ], check=True, capture_output=True, text=True)
+            print(f"   Recording Audio, duration of: {WAV_RECORDING_SECONDS}")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    AUDIORECORD_CMD,
+                    "--duration",
+                    str(WAV_RECORDING_SECONDS),
+                    "--icao",
+                    str(icao),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
             
             print("   Audio recording completed successfully")
             print(f"   Return code: {result.returncode}")
@@ -95,8 +126,9 @@ def monitor_network():
     tracked_aircraft = {}
     
     # Start dump1090 with network support
-    print("Starting dump1090 monitoring...")
-    print(f"Monitoring port {DUMP1090_PORT} for geofence breaches...\n")
+    print("Starting dump1090/readsb monitoring...")
+    print(f"Connecting to {DUMP1090_HOST}:{DUMP1090_PORT}")
+    print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}\n")
     
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.connect((DUMP1090_HOST, DUMP1090_PORT))
