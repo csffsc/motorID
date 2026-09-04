@@ -71,3 +71,24 @@ MOTORID_RECORD=1 .venv/bin/python geofence.py
 
 - Connection refused → Tailscale down, or `nc -vz sdrpi 30003` fails
 - Recorder not found → run from the repo with `.venv/bin/python`
+
+---
+
+## Headless / Cloud Agent
+
+No SDR, no mic. `.cursor/environment.json` drives setup: `install.sh` installs `libportaudio2` + the venv, and `start.sh` starts PulseAudio with a virtual mic (null-sink monitor) routed through ALSA so `sounddevice` has an input device. This is only for testing in a headless VM; the Pi/macOS steps above are unchanged.
+
+Test the recorder against the virtual mic:
+
+```bash
+.venv/bin/python audiorecord_cmd.py --duration 5 --filename recording.wav --icao TEST
+```
+
+Test the geofence without hardware using the bundled mock feed:
+
+```bash
+python3 .cursor/mock_sbs1_feed.py &
+DUMP1090_HOST=localhost MOTORID_RECORD=1 .venv/bin/python geofence.py
+```
+
+`BREACH01` (center, 3000 ft) trips a breach; `FARAWAY9` (outside) and `HIGHALT5` (above 7500 ft) do not.
