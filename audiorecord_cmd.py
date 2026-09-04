@@ -2,7 +2,6 @@ import sounddevice as sd
 import wave
 import numpy as np
 import threading
-import time
 from datetime import datetime
 import argparse
 
@@ -55,32 +54,33 @@ class ContinuousRecorder:
         print("Recording stopped and saved to", self.filename)
         
     def _record(self):
+        """Record up to `duration` seconds into memory via one continuous stream.
+
+        A single input stream (no inter-chunk gaps) fills `frames` from its
+        callback until `duration` frames have arrived or a stop is requested.
+        Stopping on the received frame count keeps the saved WAV length exact,
+        and an early stop keeps the audio captured so far instead of discarding
+        the whole recording.
         """
-        Internal method to record audio chunks
-        This method records audio in chunks and stores them in memory
-        """
-        while self.recording and not self.stop_event.is_set():
-            # Record a chunk of audio
-            chunk = sd.rec(int(self.duration * self.fs), samplerate=self.fs, channels=self.channels)
-            sd.wait()  # Wait for recording to complete
-            self.audio_data.append(chunk)
-            
-    def _process_chunk(self, chunk):
-        """
-        Process audio chunk for noise reduction
-        Applies a simple noise gate to remove low-amplitude noise
-        
-        Args:
-            chunk (numpy.ndarray): Audio chunk to process
-            
-        Returns:
-            numpy.ndarray: Processed audio chunk
-        """
-        # Simple noise gate threshold for 80dB S/N ratio
-        threshold = 0.0001  # Adjust based on your noise floor
-        chunk[np.abs(chunk) < threshold] = 0
-        return chunk
-        
+        frames = []
+        target = int(self.duration * self.fs)
+        captured = 0
+
+        def callback(indata, frame_count, time_info, status):
+            nonlocal captured
+            frames.append(indata.copy())
+            captured += frame_count
+            if captured >= target:
+                raise sd.CallbackStop
+
+        with sd.InputStream(samplerate=self.fs, channels=self.channels,
+                            callback=callback):
+            while captured < target and not self.stop_event.is_set():
+                self.stop_event.wait(0.1)
+
+        if frames:
+            self.audio_data.append(np.concatenate(frames, axis=0)[:target])
+
     def _save_audio(self):
         """
         Save all recorded chunks to a WAV file
@@ -169,12 +169,14 @@ def main():
     recorder.start_recording()
     
     try:
-        # Wait for the specified duration
-        time.sleep(args.duration)
-        print(f"\nStopping recording after {args.duration} seconds...")
+        # Let the capture thread run to its full duration; poll so a Ctrl+C is
+        # handled promptly instead of blocking in an uninterruptible join.
+        while recorder.thread is not None and recorder.thread.is_alive():
+            recorder.thread.join(0.2)
+        print(f"\nFinished recording after {args.duration} seconds...")
         recorder.stop_recording()
     except KeyboardInterrupt:
-        print("\nStopping recording...")
+        print("\nStopping recording early...")
         recorder.stop_recording()
 
 if __name__ == "__main__":
