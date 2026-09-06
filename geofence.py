@@ -23,7 +23,9 @@ from adsb import (
     Track,
     aircraft_json_candidates,
     env_flag,
+    format_log_ts,
     format_track_line,
+    resolve_display_tz,
     is_in_geofence,
     resolve_readsb_host,
     resolve_sbs_port,
@@ -159,7 +161,8 @@ def monitor_network() -> None:
     print("Starting readsb/dump1090 monitoring...")
     print(f"Connecting to {READSB_HOST}:{READSB_SBS_PORT}")
     print(f"aircraft.json candidates: {', '.join(READSB_AIRCRAFT_JSON_CANDIDATES)}")
-    print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}\n")
+    print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}")
+    print(f"Display timezone: {getattr(resolve_display_tz(), 'key', 'America/New_York')}\n")
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.connect((READSB_HOST, READSB_SBS_PORT))
@@ -184,26 +187,26 @@ def monitor_network() -> None:
                 line = line.strip()
                 if not line:
                     continue
-                now = datetime.now()
+                now = datetime.now(timezone.utc)
                 result = session.ingest_sbs_line(line, now=now)
                 if result is None:
                     continue
-                timestamp = now.strftime("%Y-%m-%d %H:%M:%S")
+                timestamp = format_log_ts(now)
                 handle_gate(result, timestamp, print_track=True)
 
             payload = poller.latest()
             payload_id = id(payload) if payload is not None else None
             if payload is not None and payload_id != last_json_id:
                 last_json_id = payload_id
-                now = datetime.now()
-                timestamp = now.strftime("%Y-%m-%d %H:%M:%S")
+                now = datetime.now(timezone.utc)
+                timestamp = format_log_ts(now)
                 for result in session.ingest_aircraft_json(payload, now=now):
                     handle_gate(result, timestamp, print_track=False)
 
             if time.monotonic() - last_sweep >= 1.0:
                 last_sweep = time.monotonic()
-                now = datetime.now()
-                timestamp = now.strftime("%Y-%m-%d %H:%M:%S")
+                now = datetime.now(timezone.utc)
+                timestamp = format_log_ts(now)
                 for result in session.sweep_stale(now=now):
                     handle_gate(result, timestamp, print_track=False)
     except KeyboardInterrupt:

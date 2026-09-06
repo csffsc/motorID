@@ -18,6 +18,7 @@ from adsb import (
     Track,
     aircraft_json_candidates,
     default_recording_filename,
+    format_log_ts,
     format_track_line,
     local_slug,
     resolve_display_tz,
@@ -408,18 +409,23 @@ class DisplayTimezoneTests(unittest.TestCase):
         self.assertEqual(local_slug(utc, env=env), utc_slug(utc))
         self.assertTrue(local_slug(utc, env=env).endswith("Z"))
 
-    def test_format_track_line_bracket_stays_naive_decoder_time(self) -> None:
-        generated = datetime(2026, 9, 6, 1, 51, 54)
+    def test_format_track_line_bracket_is_eastern(self) -> None:
+        generated = datetime(2026, 9, 6, 3, 43, 11)
         track = Track(
-            icao24="ac7c67",
+            icao24="49526a",
             msg_generated_at=generated,
-            alt_baro_ft=35025,
-            lat=42.4799,
-            lon=-71.0645,
+            alt_baro_ft=32975,
+            lat=42.5849,
+            lon=-71.5493,
         )
-        line = format_track_line(track, now=datetime(2026, 9, 6, 3, 0, 0))
-        self.assertTrue(line.startswith("[2026-09-06 01:51:54]"))
-        self.assertIn("icao24: ac7c67", line)
+        line = format_track_line(track, now=datetime(2026, 9, 6, 3, 43, 11), env={})
+        self.assertTrue(line.startswith("[2026-09-05 23:43:11 EDT]"))
+        self.assertIn("icao24: 49526a", line)
+
+    def test_format_log_ts_utc_override(self) -> None:
+        utc = datetime(2026, 9, 6, 3, 43, 11, tzinfo=timezone.utc)
+        self.assertEqual(format_log_ts(utc, env={"MOTORID_TZ": "UTC"}), "2026-09-06 03:43:11")
+        self.assertEqual(format_log_ts(utc, env={}), "2026-09-05 23:43:11 EDT")
 
 
 if __name__ == "__main__":

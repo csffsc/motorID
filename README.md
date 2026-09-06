@@ -22,6 +22,6 @@ Field recorder: fuse a local readsb SBS-1 stream, optionally enrich from `aircra
 
 `FENCE_CENTER_*` / `FENCE_RADIUS_KM` are the cylinder, not the receiver lat/lon in `receiver.json`.
 
-Log line brackets stay UTC / decoder time. Recording filenames and sidecar timestamps use `America/New_York` unless `MOTORID_TZ` is set.
+Log brackets, recording filenames, and sidecar timestamps use `America/New_York` unless `MOTORID_TZ` is set. SBS timestamps without a zone are treated as UTC.
 
 See [installation_instructions.md](installation_instructions.md) to run it.

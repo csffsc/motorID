@@ -15,7 +15,7 @@
 
 Primary env: `READSB_HOST`, `READSB_SBS_PORT` (default 30003), `READSB_AIRCRAFT_JSON`, `MOTORID_RECORD` (`1`/`0`), `MOTORID_TZ` (default `America/New_York`). Aliases: `DUMP1090_HOST`, `DUMP1090_PORT` if the `READSB_*` names are unset. Defaults: host `localhost` on Linux, `sdrpi` on macOS. If `READSB_AIRCRAFT_JSON` is unset, try `http://{host}/tar1090/data/aircraft.json` then `/run/readsb/aircraft.json`.
 
-Log brackets stay UTC / decoder time. WAV names, sidecar names, and sidecar ISO times use Eastern (EST/EDT) unless `MOTORID_TZ` is set (`MOTORID_TZ=UTC` keeps `…Z` filenames).
+Log brackets, WAV names, sidecar names, and sidecar ISO times use Eastern (EST/EDT) unless `MOTORID_TZ` is set. Naive SBS times are treated as UTC, then converted. `MOTORID_TZ=UTC` keeps UTC log brackets and `…Z` filenames.
 
 A capture enter prints `icao24`, callsign, `alt_baro_ft`, lat/lon, distance (km and nmi), bearing. Leave, climb, on-ground, or a stale position clears `in_volume` and `capture_latched`. Ctrl+C stops.
 

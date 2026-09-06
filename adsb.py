@@ -438,8 +438,26 @@ def track_snapshot(
     return payload
 
 
-def format_track_line(track: Track, now: Optional[datetime] = None) -> str:
-    now = datetime.now() if now is None else now
+def format_log_ts(
+    dt: Optional[datetime] = None,
+    env: Optional[Mapping[str, str]] = None,
+    tz: Optional[ZoneInfo] = None,
+) -> str:
+    zone = resolve_display_tz(env) if tz is None else tz
+    if dt is None:
+        dt = datetime.now(timezone.utc)
+    local = to_display(dt, zone)
+    if getattr(zone, "key", None) == "UTC":
+        return local.strftime("%Y-%m-%d %H:%M:%S")
+    return local.strftime("%Y-%m-%d %H:%M:%S %Z")
+
+
+def format_track_line(
+    track: Track,
+    now: Optional[datetime] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> str:
+    now = datetime.now(timezone.utc) if now is None else now
     stamp = track.msg_generated_at or now
     geom = geometry_for(track)
     callsign = track.callsign or "N/A"
@@ -466,7 +484,7 @@ def format_track_line(track: Track, now: Optional[datetime] = None) -> str:
         extras.append(f"type {track.icao_type}")
     extra = f", {', '.join(extras)}" if extras else ""
     return (
-        f"[{stamp.strftime('%Y-%m-%d %H:%M:%S')}] icao24: {track.icao24} "
+        f"[{format_log_ts(stamp, env=env)}] icao24: {track.icao24} "
         f"Callsign: {callsign} AltBaro: {alt}ft Lat: {lat} Lon: {lon} "
         f"Dist: {dist} Brg: {brg}{extra}"
     )
