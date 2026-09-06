@@ -1,195 +1,222 @@
 #!/usr/bin/env python3
-# dump10902/dump1090
-# ./dump1090 --interactive --net
-import math
+"""Monitor a readsb SBS-1 stream and start audio capture in the geofence cylinder."""
+
+from __future__ import annotations
+
+import json
 import os
 import socket
 import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
+from typing import Optional
+
+from adsb import (
+    ALT_BARO_MAX_FT,
+    FENCE_CENTER_LAT,
+    FENCE_CENTER_LON,
+    FENCE_RADIUS_KM,
+    CaptureSession,
+    GateResult,
+    Track,
+    aircraft_json_candidates,
+    env_flag,
+    format_log_ts,
+    format_track_line,
+    resolve_display_tz,
+    is_in_geofence,
+    resolve_readsb_host,
+    resolve_sbs_port,
+    local_slug,
+    track_snapshot,
+)
+from aircraft_json import AircraftJsonPoller
+
+# Cylinder helper kept under this name for the locked nomenclature.
+is_in_geofence = is_in_geofence
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 AUDIORECORD_CMD = os.path.join(SCRIPT_DIR, "audiorecord_cmd.py")
 
-
-def _default_dump1090_host() -> str:
-    if sys.platform == "darwin":
-        return "sdrpi"
-    return "localhost"
-
-
-def _env_flag(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in ("1", "true", "yes", "on")
-
-
-DUMP1090_HOST = os.environ.get("DUMP1090_HOST", _default_dump1090_host())
-DUMP1090_PORT = int(os.environ.get("DUMP1090_PORT", "30003"))
-# Linux field box has the stick and mic. macOS is for watching the stream.
-RECORD_AUDIO = _env_flag("MOTORID_RECORD", default=sys.platform != "darwin")
-
-#42.518000, -71.108000
-FENCE_CENTER_LAT = 42.52862
-FENCE_CENTER_LON = -71.34803
-FENCE_RADIUS_KM = 8.8
-ALTITUDE_BREACH_FT = 7500
+READSB_HOST = resolve_readsb_host()
+READSB_SBS_PORT = resolve_sbs_port()
+READSB_AIRCRAFT_JSON_CANDIDATES = aircraft_json_candidates(READSB_HOST)
+RECORD_AUDIO = env_flag("MOTORID_RECORD", default=sys.platform != "darwin")
 WAV_RECORDING_SECONDS = 90
 
-# Global flag to track if audio recording is in progress
 audio_in_progress = False
 audio_lock = threading.Lock()
 
-def haversine_distance(lat1, lon1, lat2, lon2):
-    """Calculate distance between two points in kilometers"""
-    R = 6371
-    lat1, lon1, lat2, lon2 = map(math.radians, [lat1, lon1, lat2, lon2])
-    dlat = lat2 - lat1
-    dlon = lon2 - lon1
-    a = math.sin(dlat/2)**2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon/2)**2
-    c = 2 * math.asin(math.sqrt(a))
-    return R * c
 
-def is_in_geofence(lat, lon):
-    distance = haversine_distance(FENCE_CENTER_LAT, FENCE_CENTER_LON, lat, lon)
-    return distance <= FENCE_RADIUS_KM
+def write_sidecar(path: str, track: Track, extra: Optional[dict] = None) -> None:
+    payload = track_snapshot(track, extra)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2, sort_keys=True)
+        handle.write("\n")
 
-def trigger_action(icao, flight, lat, lon, altitude):
-    print(f"🚨 GEOFENCE BREACH DETECTED!")
-    print(f"   ICAO: {icao}, Flight: {flight}")
-    print(f"   Position: {lat:.4f}, {lon:.4f}, Altitude: {altitude}ft")
+
+def start_capture(track: Track) -> str:
+    print("CAPTURE ENTER")
+    print(
+        f"   icao24: {track.icao24} Callsign: {track.callsign or 'N/A'} "
+        f"AltBaro: {track.alt_baro_ft}ft"
+    )
+    if track.lat is not None and track.lon is not None:
+        print(f"   Position: {track.lat:.4f}, {track.lon:.4f}")
+    stamp = local_slug()
+    stem = f"recording_{track.icao24}_{stamp}"
+    wav_name = f"{stem}.wav"
+    sidecar_name = f"{stem}.json"
+    write_sidecar(
+        sidecar_name,
+        track,
+        extra={
+            "wav": wav_name,
+            "capture_started_at": datetime.now(timezone.utc),
+        },
+    )
+    print(f"   Sidecar: {sidecar_name}")
     if not RECORD_AUDIO:
         print("   Skipping audio (MOTORID_RECORD is off; typical on macOS).")
-        return
+        return sidecar_name
     print("   Initiating audio recording...")
-    
-    # Run audiorecord_cmd.py in a separate thread with sequential execution
-    def run_audio_recording():
+
+    def run_audio_recording() -> None:
         global audio_in_progress
-        
-        # Wait until no audio is currently in progress
         while True:
             with audio_lock:
                 if not audio_in_progress:
                     audio_in_progress = True
                     print("   Audio recording started - acquiring lock")
                     break
-            time.sleep(0.1)  # Brief pause before checking again
-        
+            time.sleep(0.1)
         try:
-            print(f"   Recording Audio, duration of: {WAV_RECORDING_SECONDS}")
+            print(f"   Recording audio, duration of: {WAV_RECORDING_SECONDS}")
             result = subprocess.run(
                 [
                     sys.executable,
                     AUDIORECORD_CMD,
                     "--duration",
                     str(WAV_RECORDING_SECONDS),
-                    "--icao",
-                    str(icao),
+                    "--icao24",
+                    track.icao24,
+                    "--filename",
+                    wav_name,
+                    "--sidecar",
+                    sidecar_name,
                 ],
                 check=True,
                 capture_output=True,
                 text=True,
             )
-            
             print("   Audio recording completed successfully")
             print(f"   Return code: {result.returncode}")
             if result.stdout:
                 print(f"   STDOUT: {result.stdout}")
             if result.stderr:
                 print(f"   STDERR: {result.stderr}")
-                
-        except subprocess.CalledProcessError as e:
-            print(f"   ERROR: subprocess failed with return code {e.returncode}")
-            print(f"   Error output: {e.stderr}")
+        except subprocess.CalledProcessError as exc:
+            print(f"   ERROR: subprocess failed with return code {exc.returncode}")
+            print(f"   Error output: {exc.stderr}")
         except FileNotFoundError:
             print("   ERROR: audiorecord_cmd.py not found at specified path")
             print("   Please verify the path to audiorecord_cmd.py")
-        except Exception as e:
-            print(f"   ERROR: Unexpected error occurred: {e}")
+        except Exception as exc:
+            print(f"   ERROR: Unexpected error occurred: {exc}")
         finally:
-            # Mark audio recording as complete
             with audio_lock:
                 audio_in_progress = False
                 print("   Audio recording finished - releasing lock")
-    
-    # Start audio recording in background thread
+
     audio_thread = threading.Thread(target=run_audio_recording)
-    audio_thread.daemon = True  # Dies when main thread dies
+    audio_thread.daemon = True
     audio_thread.start()
     print("   Audio recording thread started")
+    return sidecar_name
 
-def monitor_network():
-    tracked_aircraft = {}
-    
-    # Start dump1090 with network support
-    print("Starting dump1090/readsb monitoring...")
-    print(f"Connecting to {DUMP1090_HOST}:{DUMP1090_PORT}")
-    print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}\n")
-    
+
+def handle_gate(result: GateResult, timestamp: str, print_track: bool) -> None:
+    track = result.track
+    if print_track and track.lat is not None and track.lon is not None:
+        print(format_track_line(track))
+    if result.should_start_capture:
+        start_capture(track)
+        print(f"[{timestamp}] Capture started for {track.icao24}, {track.callsign or 'N/A'}")
+    elif result.just_exited:
+        print(f"[{timestamp}] Capture volume exit for {track.icao24}")
+
+
+def monitor_network() -> None:
+    session = CaptureSession(
+        fence_lat=FENCE_CENTER_LAT,
+        fence_lon=FENCE_CENTER_LON,
+        fence_radius_km=FENCE_RADIUS_KM,
+        alt_baro_max_ft=ALT_BARO_MAX_FT,
+    )
+    poller = AircraftJsonPoller(READSB_AIRCRAFT_JSON_CANDIDATES)
+    poller.start()
+
+    print("Starting readsb/dump1090 monitoring...")
+    print(f"Connecting to {READSB_HOST}:{READSB_SBS_PORT}")
+    print(f"aircraft.json candidates: {', '.join(READSB_AIRCRAFT_JSON_CANDIDATES)}")
+    print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}")
+    print(f"Display timezone: {getattr(resolve_display_tz(), 'key', 'America/New_York')}\n")
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.connect((DUMP1090_HOST, DUMP1090_PORT))
-    
+    sock.connect((READSB_HOST, READSB_SBS_PORT))
+    sock.settimeout(1.0)
+
     buffer = ""
+    last_json_id = None
+    last_sweep = time.monotonic()
     try:
         while True:
-            data = sock.recv(1024).decode('utf-8', errors='ignore')
-            if not data:
+            try:
+                chunk = sock.recv(1024)
+            except socket.timeout:
+                chunk = None
+            if chunk == b"":
                 break
-            buffer += data
-            
-            while '\n' in buffer:
-                line, buffer = buffer.split('\n', 1)
+            if chunk:
+                buffer += chunk.decode("utf-8", errors="ignore")
+
+            while "\n" in buffer:
+                line, buffer = buffer.split("\n", 1)
                 line = line.strip()
-                
                 if not line:
                     continue
-                    
-                # Parse SBS1 format: MSG,3,,,ICAO,,,,,,,ALT,,,LAT,LON,...
-                parts = line.split(',')
-                if len(parts) > 14 and parts[0] == 'MSG' and parts[1] == '3':
-                    icao = parts[4]
-                    flight = parts[10].strip() or "N/A"
-                    altitude = int(parts[11]) if parts[11] else 0
-                    
-                    try:
-                        lat = float(parts[14])
-                        lon = float(parts[15])
-                        
-                        # Add timestamp to all output
-                        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        
-                        # Print all aircraft data with timestamp
-                        print(f"[{timestamp}] ICAO: {icao}, Flight: {flight}, Alt: {altitude}ft, Lat: {lat:.4f}, Lon: {lon:.4f}, Distance: {haversine_distance(lat, lon, FENCE_CENTER_LAT, FENCE_CENTER_LON):.2f}km")
-                        
-                        # Check if aircraft is in geofence and at or below altitude threshold
-                        in_geofence = is_in_geofence(lat, lon)
-                        at_or_below_altitude = altitude <= ALTITUDE_BREACH_FT
-                        
-                        # Check if aircraft is in breach conditions
-                        is_breach = in_geofence and at_or_below_altitude
-                        
-                        # Check if aircraft has entered geofence at or below altitude threshold
-                        if is_breach:
-                            if icao not in tracked_aircraft:
-                                trigger_action(icao, flight, lat, lon, altitude)
-                                print(f"[{timestamp}] Action triggered for {icao}, {flight}")
-                                tracked_aircraft[icao] = True
-                        else:
-                            # Remove aircraft from tracked list if it leaves geofence or exceeds altitude
-                            tracked_aircraft.pop(icao, None)
-                    except (ValueError, IndexError):
-                        pass
-                        
+                now = datetime.now(timezone.utc)
+                result = session.ingest_sbs_line(line, now=now)
+                if result is None:
+                    continue
+                timestamp = format_log_ts(now)
+                handle_gate(result, timestamp, print_track=True)
+
+            payload = poller.latest()
+            payload_id = id(payload) if payload is not None else None
+            if payload is not None and payload_id != last_json_id:
+                last_json_id = payload_id
+                now = datetime.now(timezone.utc)
+                timestamp = format_log_ts(now)
+                for result in session.ingest_aircraft_json(payload, now=now):
+                    handle_gate(result, timestamp, print_track=False)
+
+            if time.monotonic() - last_sweep >= 1.0:
+                last_sweep = time.monotonic()
+                now = datetime.now(timezone.utc)
+                timestamp = format_log_ts(now)
+                for result in session.sweep_stale(now=now):
+                    handle_gate(result, timestamp, print_track=False)
     except KeyboardInterrupt:
         print("\nMonitoring stopped by user.")
-    except Exception as e:
-        print(f"Error in monitoring: {e}")
+    except Exception as exc:
+        print(f"Error in monitoring: {exc}")
     finally:
+        poller.stop()
         sock.close()
+
 
 if __name__ == "__main__":
     monitor_network()
