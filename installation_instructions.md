@@ -13,11 +13,13 @@
 | Stream | SBS-1 all `MSG` types, fused by `icao24` |
 | Enrich | `aircraft.json` (category, reg, type, rssi, geom alt, …) |
 
-Primary env: `READSB_HOST`, `READSB_SBS_PORT` (default 30003), `READSB_AIRCRAFT_JSON`, `MOTORID_RECORD` (`1`/`0`). Aliases: `DUMP1090_HOST`, `DUMP1090_PORT` if the `READSB_*` names are unset. Defaults: host `localhost` on Linux, `sdrpi` on macOS. If `READSB_AIRCRAFT_JSON` is unset, try `http://{host}/tar1090/data/aircraft.json` then `/run/readsb/aircraft.json`.
+Primary env: `READSB_HOST`, `READSB_SBS_PORT` (default 30003), `READSB_AIRCRAFT_JSON`, `MOTORID_RECORD` (`1`/`0`), `MOTORID_TZ` (default `America/New_York`). Aliases: `DUMP1090_HOST`, `DUMP1090_PORT` if the `READSB_*` names are unset. Defaults: host `localhost` on Linux, `sdrpi` on macOS. If `READSB_AIRCRAFT_JSON` is unset, try `http://{host}/tar1090/data/aircraft.json` then `/run/readsb/aircraft.json`.
+
+Log brackets stay UTC / decoder time. WAV names, sidecar names, and sidecar ISO times use Eastern (EST/EDT) unless `MOTORID_TZ` is set (`MOTORID_TZ=UTC` keeps `…Z` filenames).
 
 A capture enter prints `icao24`, callsign, `alt_baro_ft`, lat/lon, distance (km and nmi), bearing. Leave, climb, on-ground, or a stale position clears `in_volume` and `capture_latched`. Ctrl+C stops.
 
-WAV is 32 kHz mono 32-bit, named `recording_<icao24>_<utc>.wav` in the cwd. Sidecar is `recording_<icao24>_<utc>.json` (fused snapshot; audio mean/range written after the WAV saves). `--icao24` is 6 hex digits (optional leading `~`). `--icao` is a deprecated alias.
+WAV is 32 kHz mono 32-bit, named `recording_<icao24>_<local>.wav` in the cwd (Eastern slug such as `20260906T215154EDT`, or `…Z` if `MOTORID_TZ=UTC`). Sidecar is the matching `.json` (fused snapshot; audio mean/range written after the WAV saves). `--icao24` is 6 hex digits (optional leading `~`). `--icao` is a deprecated alias.
 
 `requirements.txt` is `numpy` and `sounddevice` for the recorder. `geofence.py` is stdlib. Python **3.12 or 3.13**: current numpy 2.5 needs ≥3.12; 3.13 needs numpy ≥2.1. `sounddevice` is ≥3.7.
 

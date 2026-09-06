@@ -9,6 +9,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sbs import SbsMessage, normalize_icao24, parse_icao24_arg, parse_sbs_line
 
@@ -20,6 +21,7 @@ ALT_BARO_MAX_FT = 7500
 FENCE_CENTER_LAT = 42.52862
 FENCE_CENTER_LON = -71.34803
 FENCE_RADIUS_KM = 8.8
+DEFAULT_DISPLAY_TZ = "America/New_York"
 
 
 def _env_first(env: Mapping[str, str], *names: str) -> Optional[str]:
@@ -70,6 +72,24 @@ def env_flag(name: str, default: bool, env: Optional[Mapping[str, str]] = None) 
     if raw is None:
         return default
     return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def resolve_display_tz(env: Optional[Mapping[str, str]] = None) -> ZoneInfo:
+    env = os.environ if env is None else env
+    name = _env_first(env, "MOTORID_TZ") or DEFAULT_DISPLAY_TZ
+    if name.upper() == "UTC":
+        return ZoneInfo("UTC")
+    try:
+        return ZoneInfo(name)
+    except ZoneInfoNotFoundError:
+        return ZoneInfo(DEFAULT_DISPLAY_TZ)
+
+
+def to_display(dt: datetime, tz: Optional[ZoneInfo] = None) -> datetime:
+    zone = resolve_display_tz() if tz is None else tz
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(zone)
 
 
 def haversine_distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -386,15 +406,20 @@ def geometry_for(track: Track) -> dict[str, Optional[float]]:
     }
 
 
-def _json_ready(value: Any) -> Any:
+def _json_ready(value: Any, tz: ZoneInfo) -> Any:
     if isinstance(value, datetime):
-        return value.isoformat()
+        return to_display(value, tz).isoformat()
     return value
 
 
-def track_snapshot(track: Track, extra: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+def track_snapshot(
+    track: Track,
+    extra: Optional[Mapping[str, Any]] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> dict[str, Any]:
+    tz = resolve_display_tz(env)
     geom = geometry_for(track)
-    payload = {key: _json_ready(val) for key, val in asdict(track).items()}
+    payload = {key: _json_ready(val, tz) for key, val in asdict(track).items()}
     payload.update(geom)
     payload.update(
         {
@@ -402,10 +427,14 @@ def track_snapshot(track: Track, extra: Optional[Mapping[str, Any]] = None) -> d
             "fence_center_lon": FENCE_CENTER_LON,
             "fence_radius_km": FENCE_RADIUS_KM,
             "alt_baro_max_ft": ALT_BARO_MAX_FT,
+            "display_tz": getattr(tz, "key", str(tz)),
         }
     )
     if extra:
-        payload.update(extra)
+        converted: dict[str, Any] = {}
+        for key, val in extra.items():
+            converted[key] = _json_ready(val, tz)
+        payload.update(converted)
     return payload
 
 
@@ -450,9 +479,26 @@ def utc_slug(now: Optional[datetime] = None) -> str:
     return now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
-def default_recording_filename(icao24: Optional[str], now: Optional[datetime] = None) -> str:
+def local_slug(
+    now: Optional[datetime] = None,
+    env: Optional[Mapping[str, str]] = None,
+    tz: Optional[ZoneInfo] = None,
+) -> str:
+    zone = resolve_display_tz(env) if tz is None else tz
+    if getattr(zone, "key", None) == "UTC":
+        return utc_slug(now)
+    now = datetime.now(timezone.utc) if now is None else now
+    local = to_display(now, zone)
+    return local.strftime("%Y%m%dT%H%M%S%Z")
+
+
+def default_recording_filename(
+    icao24: Optional[str],
+    now: Optional[datetime] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> str:
     if icao24:
-        return f"recording_{icao24}_{utc_slug(now)}.wav"
+        return f"recording_{icao24}_{local_slug(now, env=env)}.wav"
     return "recording.wav"
 
 
@@ -466,6 +512,7 @@ def update_sidecar_audio_stats(
     mean_val: float,
     range_val: float,
     wav_name: str,
+    env: Optional[Mapping[str, str]] = None,
 ) -> None:
     try:
         with open(path, encoding="utf-8") as handle:
@@ -477,7 +524,10 @@ def update_sidecar_audio_stats(
     payload["wav"] = wav_name
     payload["audio_mean"] = mean_val
     payload["audio_range"] = range_val
-    payload["audio_saved_at"] = datetime.now(timezone.utc).isoformat()
+    payload["audio_saved_at"] = to_display(
+        datetime.now(timezone.utc),
+        resolve_display_tz(env),
+    ).isoformat()
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=2, sort_keys=True)
         handle.write("\n")

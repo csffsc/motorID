@@ -27,8 +27,8 @@ from adsb import (
     is_in_geofence,
     resolve_readsb_host,
     resolve_sbs_port,
+    local_slug,
     track_snapshot,
-    utc_slug,
 )
 from aircraft_json import AircraftJsonPoller
 
@@ -63,14 +63,17 @@ def start_capture(track: Track) -> str:
     )
     if track.lat is not None and track.lon is not None:
         print(f"   Position: {track.lat:.4f}, {track.lon:.4f}")
-    stamp = utc_slug()
+    stamp = local_slug()
     stem = f"recording_{track.icao24}_{stamp}"
     wav_name = f"{stem}.wav"
     sidecar_name = f"{stem}.json"
     write_sidecar(
         sidecar_name,
         track,
-        extra={"wav": wav_name, "capture_started_at": datetime.now(timezone.utc).isoformat()},
+        extra={
+            "wav": wav_name,
+            "capture_started_at": datetime.now(timezone.utc),
+        },
     )
     print(f"   Sidecar: {sidecar_name}")
     if not RECORD_AUDIO:

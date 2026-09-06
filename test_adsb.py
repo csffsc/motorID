@@ -7,7 +7,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from adsb import (
@@ -15,11 +15,16 @@ from adsb import (
     FENCE_CENTER_LAT,
     FENCE_CENTER_LON,
     CaptureSession,
+    Track,
     aircraft_json_candidates,
     default_recording_filename,
+    format_track_line,
+    local_slug,
+    resolve_display_tz,
     resolve_readsb_host,
     resolve_recorder_icao24,
     resolve_sbs_port,
+    to_display,
     track_snapshot,
     update_sidecar_audio_stats,
     utc_slug,
@@ -343,13 +348,13 @@ class EnvAliasTests(unittest.TestCase):
 
 
 class SidecarAndFilenameTests(unittest.TestCase):
-    def test_filename_uses_icao24_and_utc(self) -> None:
-        now = datetime(2026, 9, 5, 12, 0, 0)
+    def test_filename_uses_icao24_and_eastern_slug(self) -> None:
+        now = datetime(2026, 9, 5, 12, 0, 0, tzinfo=timezone.utc)
         self.assertEqual(
-            default_recording_filename("a1b2c3", now=now),
-            f"recording_a1b2c3_{utc_slug(now)}.wav",
+            default_recording_filename("a1b2c3", now=now, env={}),
+            "recording_a1b2c3_20260905T080000EDT.wav",
         )
-        self.assertNotIn("mean_", default_recording_filename("a1b2c3", now=now))
+        self.assertNotIn("mean_", default_recording_filename("a1b2c3", now=now, env={}))
 
     def test_deprecated_icao_alias(self) -> None:
         self.assertEqual(resolve_recorder_icao24(None, "A1B2C3"), "a1b2c3")
@@ -363,20 +368,58 @@ class SidecarAndFilenameTests(unittest.TestCase):
             now=now,
         )
         assert result is not None
-        snap = track_snapshot(result.track)
+        snap = track_snapshot(result.track, env={})
         self.assertEqual(snap["icao24"], "a1b2c3")
         self.assertEqual(snap["alt_baro_ft"], 1800)
         self.assertEqual(snap["fence_center_lat"], FENCE_CENTER_LAT)
         self.assertEqual(snap["fence_center_lon"], FENCE_CENTER_LON)
+        self.assertEqual(snap["display_tz"], "America/New_York")
         self.assertIn("distance_nmi", snap)
+        self.assertTrue(str(snap["last_update"]).endswith("-04:00"))
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "recording_a1b2c3.json")
             Path(path).write_text(json.dumps(snap), encoding="utf-8")
-            update_sidecar_audio_stats(path, 0.01, 0.5, "recording_a1b2c3.wav")
+            update_sidecar_audio_stats(
+                path, 0.01, 0.5, "recording_a1b2c3.wav", env={}
+            )
             payload = json.loads(Path(path).read_text(encoding="utf-8"))
             self.assertEqual(payload["audio_mean"], 0.01)
             self.assertEqual(payload["audio_range"], 0.5)
             self.assertEqual(payload["icao24"], "a1b2c3")
+            self.assertIn("-04:00", payload["audio_saved_at"])
+
+
+class DisplayTimezoneTests(unittest.TestCase):
+    def test_winter_est_offset(self) -> None:
+        utc = datetime(2026, 1, 15, 17, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(local_slug(utc, env={}), "20260115T120000EST")
+        eastern = to_display(utc, resolve_display_tz({}))
+        self.assertEqual(eastern.isoformat(), "2026-01-15T12:00:00-05:00")
+
+    def test_summer_edt_offset(self) -> None:
+        utc = datetime(2026, 7, 15, 16, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(local_slug(utc, env={}), "20260715T120000EDT")
+        eastern = to_display(utc, resolve_display_tz({}))
+        self.assertEqual(eastern.isoformat(), "2026-07-15T12:00:00-04:00")
+
+    def test_utc_override_matches_utc_slug(self) -> None:
+        utc = datetime(2026, 9, 6, 5, 51, 54, tzinfo=timezone.utc)
+        env = {"MOTORID_TZ": "UTC"}
+        self.assertEqual(local_slug(utc, env=env), utc_slug(utc))
+        self.assertTrue(local_slug(utc, env=env).endswith("Z"))
+
+    def test_format_track_line_bracket_stays_naive_decoder_time(self) -> None:
+        generated = datetime(2026, 9, 6, 1, 51, 54)
+        track = Track(
+            icao24="ac7c67",
+            msg_generated_at=generated,
+            alt_baro_ft=35025,
+            lat=42.4799,
+            lon=-71.0645,
+        )
+        line = format_track_line(track, now=datetime(2026, 9, 6, 3, 0, 0))
+        self.assertTrue(line.startswith("[2026-09-06 01:51:54]"))
+        self.assertIn("icao24: ac7c67", line)
 
 
 if __name__ == "__main__":
