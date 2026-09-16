@@ -1,6 +1,7 @@
 # Shared venv for geofence.py and audiorecord_cmd.py.
-# geofence.py itself is stdlib; audiorecord_cmd.py needs the packages.
+# geofence.py needs PyYAML; audiorecord_cmd.py needs numpy and sounddevice.
 # sounddevice also needs PortAudio on the system (libportaudio2).
 # Python 3.12 or 3.13. numpy 2.5 requires >=3.12; 3.13 needs numpy>=2.1.
 numpy>=1.24,<3
+PyYAML>=6.0
 sounddevice>=0.5.0
