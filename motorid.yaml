@@ -1,0 +1,13 @@
+# Platform-specific keys are omitted so Linux still defaults to localhost +
+# record on, and macOS still defaults to host sdrpi + record off.
+readsb:
+  port: 30003
+geofence:
+  lat: 42.52862
+  lon: -71.34803
+  radius_km: 8.8
+  alt_baro_max_ft: 7500
+record:
+  idle_seconds: 90
+  output_dir: recordings
+  sample_rate_hz: 32000

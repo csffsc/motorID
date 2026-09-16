@@ -1,195 +1,301 @@
 #!/usr/bin/env python3
-# dump10902/dump1090
-# ./dump1090 --interactive --net
+from __future__ import annotations
+
+import json
 import math
-import os
 import socket
-import subprocess
 import sys
-import threading
 import time
+import uuid
+from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
+from typing import Callable, Protocol
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-AUDIORECORD_CMD = os.path.join(SCRIPT_DIR, "audiorecord_cmd.py")
-
-
-def _default_dump1090_host() -> str:
-    if sys.platform == "darwin":
-        return "sdrpi"
-    return "localhost"
+from audiorecord_cmd import SessionRecorder
+from config import GeofenceSettings, MotoridConfig, load_config
 
 
-def _env_flag(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in ("1", "true", "yes", "on")
+class Recorder(Protocol):
+    def start(self, filename: str, sample_rate_hz: int) -> None:
+        ...
+
+    def stop(self) -> bool:
+        ...
 
 
-DUMP1090_HOST = os.environ.get("DUMP1090_HOST", _default_dump1090_host())
-DUMP1090_PORT = int(os.environ.get("DUMP1090_PORT", "30003"))
-# Linux field box has the stick and mic. macOS is for watching the stream.
-RECORD_AUDIO = _env_flag("MOTORID_RECORD", default=sys.platform != "darwin")
+@dataclass(frozen=True)
+class Position:
+    icao24: str
+    callsign: str
+    alt_baro_ft: float | None
+    lat: float
+    lon: float
 
-#42.518000, -71.108000
-FENCE_CENTER_LAT = 42.52862
-FENCE_CENTER_LON = -71.34803
-FENCE_RADIUS_KM = 8.8
-ALTITUDE_BREACH_FT = 7500
-WAV_RECORDING_SECONDS = 90
 
-# Global flag to track if audio recording is in progress
-audio_in_progress = False
-audio_lock = threading.Lock()
+@dataclass
+class FlightRecord:
+    icao24: str
+    callsign: str
+    first_packet_at: datetime
 
-def haversine_distance(lat1, lon1, lat2, lon2):
-    """Calculate distance between two points in kilometers"""
-    R = 6371
-    lat1, lon1, lat2, lon2 = map(math.radians, [lat1, lon1, lat2, lon2])
-    dlat = lat2 - lat1
-    dlon = lon2 - lon1
-    a = math.sin(dlat/2)**2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon/2)**2
-    c = 2 * math.asin(math.sqrt(a))
-    return R * c
+    def to_json(self) -> dict[str, str]:
+        return {
+            "icao24": self.icao24,
+            "callsign": self.callsign,
+            "first_packet_at": self.first_packet_at.isoformat(),
+        }
 
-def is_in_geofence(lat, lon):
-    distance = haversine_distance(FENCE_CENTER_LAT, FENCE_CENTER_LON, lat, lon)
-    return distance <= FENCE_RADIUS_KM
 
-def trigger_action(icao, flight, lat, lon, altitude):
-    print(f"🚨 GEOFENCE BREACH DETECTED!")
-    print(f"   ICAO: {icao}, Flight: {flight}")
-    print(f"   Position: {lat:.4f}, {lon:.4f}, Altitude: {altitude}ft")
-    if not RECORD_AUDIO:
-        print("   Skipping audio (MOTORID_RECORD is off; typical on macOS).")
-        return
-    print("   Initiating audio recording...")
-    
-    # Run audiorecord_cmd.py in a separate thread with sequential execution
-    def run_audio_recording():
-        global audio_in_progress
-        
-        # Wait until no audio is currently in progress
-        while True:
-            with audio_lock:
-                if not audio_in_progress:
-                    audio_in_progress = True
-                    print("   Audio recording started - acquiring lock")
-                    break
-            time.sleep(0.1)  # Brief pause before checking again
-        
-        try:
-            print(f"   Recording Audio, duration of: {WAV_RECORDING_SECONDS}")
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    AUDIORECORD_CMD,
-                    "--duration",
-                    str(WAV_RECORDING_SECONDS),
-                    "--icao",
-                    str(icao),
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
+class CaptureSession:
+    def __init__(
+        self,
+        *,
+        idle_seconds: int,
+        output_dir: Path,
+        record_enabled: bool,
+        sample_rate_hz: int,
+        recorder: Recorder | None = None,
+        uuid_factory: Callable[[], str] | None = None,
+        monotonic: Callable[[], float] | None = None,
+        now: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.idle_seconds = idle_seconds
+        self.output_dir = Path(output_dir)
+        self.record_enabled = record_enabled
+        self.sample_rate_hz = sample_rate_hz
+        self.recorder = recorder
+        self._uuid_factory = uuid_factory or (lambda: str(uuid.uuid4()))
+        self._monotonic = monotonic or time.monotonic
+        self._now = now or (lambda: datetime.now().astimezone())
+        self.uuid: str | None = None
+        self.deadline_mono: float | None = None
+        self.started_at: datetime | None = None
+        self.ended_at: datetime | None = None
+        self.flights: list[FlightRecord] = []
+
+    @property
+    def is_open(self) -> bool:
+        return self.uuid is not None
+
+    def capture_enter(self, icao24: str, callsign: str, packet_at: datetime) -> None:
+        if not self.is_open:
+            self._open()
+        assert self.uuid is not None
+        self.flights.append(
+            FlightRecord(icao24=icao24, callsign=callsign, first_packet_at=packet_at)
+        )
+        self.deadline_mono = self._monotonic() + self.idle_seconds
+        self._write_sidecar()
+
+    def maybe_expire(self) -> None:
+        if not self.is_open or self.deadline_mono is None:
+            return
+        if self._monotonic() >= self.deadline_mono:
+            self.close()
+
+    def close(self) -> None:
+        if not self.is_open:
+            return
+        self.ended_at = self._now()
+        self._write_sidecar()
+        if self.record_enabled and self.recorder is not None:
+            self.recorder.stop()
+        self.uuid = None
+        self.deadline_mono = None
+        self.flights = []
+        self.started_at = None
+
+    def _open(self) -> None:
+        self.uuid = self._uuid_factory()
+        self.started_at = self._now()
+        self.ended_at = None
+        self.flights = []
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        if self.record_enabled and self.recorder is not None:
+            wav_path = self.output_dir / f"{self.uuid}.wav"
+            try:
+                self.recorder.start(str(wav_path), self.sample_rate_hz)
+            except RuntimeError as exc:
+                print(f"   Skipping audio: {exc}")
+        print(f"   Capture session {self.uuid}")
+
+    def _write_sidecar(self) -> None:
+        if self.uuid is None or self.started_at is None:
+            return
+        payload = {
+            "uuid": self.uuid,
+            "started_at": self.started_at.isoformat(),
+            "ended_at": None if self.ended_at is None else self.ended_at.isoformat(),
+            "idle_seconds": self.idle_seconds,
+            "flights": [flight.to_json() for flight in self.flights],
+        }
+        path = self.output_dir / f"{self.uuid}.json"
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(path)
+
+
+class FenceMonitor:
+    def __init__(
+        self,
+        config: MotoridConfig,
+        recorder: Recorder | None = None,
+        uuid_factory: Callable[[], str] | None = None,
+        monotonic: Callable[[], float] | None = None,
+        now: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.config = config
+        if recorder is None:
+            recorder = SessionRecorder()
+        self.session = CaptureSession(
+            idle_seconds=config.record.idle_seconds,
+            output_dir=Path(config.record.output_dir),
+            record_enabled=config.record.enabled,
+            sample_rate_hz=config.record.sample_rate_hz,
+            recorder=recorder,
+            uuid_factory=uuid_factory,
+            monotonic=monotonic,
+            now=now,
+        )
+        self._latched: set[str] = set()
+        self._now = now or (lambda: datetime.now().astimezone())
+
+    def handle_line(self, line: str) -> None:
+        pos = parse_msg3(line)
+        if pos is not None:
+            received_at = self._now()
+            distance = haversine_distance(
+                pos.lat,
+                pos.lon,
+                self.config.geofence.lat,
+                self.config.geofence.lon,
             )
-            
-            print("   Audio recording completed successfully")
-            print(f"   Return code: {result.returncode}")
-            if result.stdout:
-                print(f"   STDOUT: {result.stdout}")
-            if result.stderr:
-                print(f"   STDERR: {result.stderr}")
-                
-        except subprocess.CalledProcessError as e:
-            print(f"   ERROR: subprocess failed with return code {e.returncode}")
-            print(f"   Error output: {e.stderr}")
-        except FileNotFoundError:
-            print("   ERROR: audiorecord_cmd.py not found at specified path")
-            print("   Please verify the path to audiorecord_cmd.py")
-        except Exception as e:
-            print(f"   ERROR: Unexpected error occurred: {e}")
-        finally:
-            # Mark audio recording as complete
-            with audio_lock:
-                audio_in_progress = False
-                print("   Audio recording finished - releasing lock")
-    
-    # Start audio recording in background thread
-    audio_thread = threading.Thread(target=run_audio_recording)
-    audio_thread.daemon = True  # Dies when main thread dies
-    audio_thread.start()
-    print("   Audio recording thread started")
+            alt_disp = "N/A" if pos.alt_baro_ft is None else f"{pos.alt_baro_ft:g}ft"
+            print(
+                f"[{received_at.strftime('%Y-%m-%d %H:%M:%S')}] "
+                f"ICAO: {pos.icao24}, Flight: {pos.callsign}, Alt: {alt_disp}, "
+                f"Lat: {pos.lat:.4f}, Lon: {pos.lon:.4f}, Distance: {distance:.2f}km"
+            )
+            if in_capture_volume(pos, self.config.geofence):
+                if pos.icao24 not in self._latched:
+                    self._latched.add(pos.icao24)
+                    print(f"CAPTURE ENTER {pos.icao24} {pos.callsign}")
+                    self.session.capture_enter(pos.icao24, pos.callsign, received_at)
+            else:
+                self._latched.discard(pos.icao24)
+        self.tick()
 
-def monitor_network():
-    tracked_aircraft = {}
-    
-    # Start dump1090 with network support
+    def tick(self) -> None:
+        self.session.maybe_expire()
+
+    def shutdown(self) -> None:
+        self.session.close()
+
+
+def haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    radius_km = 6371.0
+    lat1_r, lon1_r, lat2_r, lon2_r = map(math.radians, [lat1, lon1, lat2, lon2])
+    dlat = lat2_r - lat1_r
+    dlon = lon2_r - lon1_r
+    arc = (
+        math.sin(dlat / 2) ** 2
+        + math.cos(lat1_r) * math.cos(lat2_r) * math.sin(dlon / 2) ** 2
+    )
+    return radius_km * 2 * math.asin(math.sqrt(arc))
+
+
+def in_geofence(lat: float, lon: float, settings: GeofenceSettings) -> bool:
+    return haversine_distance(lat, lon, settings.lat, settings.lon) <= settings.radius_km
+
+
+def in_capture_volume(pos: Position, settings: GeofenceSettings) -> bool:
+    if pos.alt_baro_ft is None:
+        return False
+    if pos.alt_baro_ft > settings.alt_baro_max_ft:
+        return False
+    return in_geofence(pos.lat, pos.lon, settings)
+
+
+def parse_msg3(line: str) -> Position | None:
+    parts = line.split(",")
+    if len(parts) < 16:
+        return None
+    if parts[0] != "MSG" or parts[1] != "3":
+        return None
+    icao24 = parts[4].strip()
+    if not icao24:
+        return None
+    callsign = parts[10].strip() or "N/A"
+    alt_raw = parts[11].strip()
+    try:
+        lat = float(parts[14])
+        lon = float(parts[15])
+        if alt_raw == "":
+            alt: float | None = None
+        else:
+            alt = float(alt_raw)
+    except ValueError:
+        return None
+    return Position(
+        icao24=icao24,
+        callsign=callsign,
+        alt_baro_ft=alt,
+        lat=lat,
+        lon=lon,
+    )
+
+
+def monitor_network(config: MotoridConfig) -> int:
+    host = config.readsb.host
+    port = config.readsb.port
     print("Starting dump1090/readsb monitoring...")
-    print(f"Connecting to {DUMP1090_HOST}:{DUMP1090_PORT}")
-    print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}\n")
-    
+    print(f"Connecting to {host}:{port}")
+    print(f"Audio recording: {'on' if config.record.enabled else 'off'}")
+    print(f"Idle seconds: {config.record.idle_seconds}\n")
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.connect((DUMP1090_HOST, DUMP1090_PORT))
-    
+    try:
+        sock.connect((host, port))
+    except OSError as exc:
+        print(f"Could not connect to {host}:{port}: {exc}")
+        return 1
+
+    sock.settimeout(1.0)
+    monitor = FenceMonitor(config)
     buffer = ""
     try:
         while True:
-            data = sock.recv(1024).decode('utf-8', errors='ignore')
+            try:
+                data = sock.recv(1024).decode("utf-8", errors="ignore")
+            except socket.timeout:
+                monitor.tick()
+                continue
             if not data:
+                print("Connection closed by readsb/dump1090.")
                 break
             buffer += data
-            
-            while '\n' in buffer:
-                line, buffer = buffer.split('\n', 1)
+            while "\n" in buffer:
+                line, buffer = buffer.split("\n", 1)
                 line = line.strip()
-                
-                if not line:
-                    continue
-                    
-                # Parse SBS1 format: MSG,3,,,ICAO,,,,,,,ALT,,,LAT,LON,...
-                parts = line.split(',')
-                if len(parts) > 14 and parts[0] == 'MSG' and parts[1] == '3':
-                    icao = parts[4]
-                    flight = parts[10].strip() or "N/A"
-                    altitude = int(parts[11]) if parts[11] else 0
-                    
-                    try:
-                        lat = float(parts[14])
-                        lon = float(parts[15])
-                        
-                        # Add timestamp to all output
-                        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        
-                        # Print all aircraft data with timestamp
-                        print(f"[{timestamp}] ICAO: {icao}, Flight: {flight}, Alt: {altitude}ft, Lat: {lat:.4f}, Lon: {lon:.4f}, Distance: {haversine_distance(lat, lon, FENCE_CENTER_LAT, FENCE_CENTER_LON):.2f}km")
-                        
-                        # Check if aircraft is in geofence and at or below altitude threshold
-                        in_geofence = is_in_geofence(lat, lon)
-                        at_or_below_altitude = altitude <= ALTITUDE_BREACH_FT
-                        
-                        # Check if aircraft is in breach conditions
-                        is_breach = in_geofence and at_or_below_altitude
-                        
-                        # Check if aircraft has entered geofence at or below altitude threshold
-                        if is_breach:
-                            if icao not in tracked_aircraft:
-                                trigger_action(icao, flight, lat, lon, altitude)
-                                print(f"[{timestamp}] Action triggered for {icao}, {flight}")
-                                tracked_aircraft[icao] = True
-                        else:
-                            # Remove aircraft from tracked list if it leaves geofence or exceeds altitude
-                            tracked_aircraft.pop(icao, None)
-                    except (ValueError, IndexError):
-                        pass
-                        
+                if line:
+                    monitor.handle_line(line)
     except KeyboardInterrupt:
         print("\nMonitoring stopped by user.")
-    except Exception as e:
-        print(f"Error in monitoring: {e}")
     finally:
+        monitor.shutdown()
         sock.close()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        config = load_config(argv)
+    except FileNotFoundError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    return monitor_network(config)
+
 
 if __name__ == "__main__":
-    monitor_network()
+    raise SystemExit(main())

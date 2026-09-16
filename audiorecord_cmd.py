@@ -1,178 +1,216 @@
-import sounddevice as sd
-import wave
-import numpy as np
-import threading
-import time
-from datetime import datetime
+from __future__ import annotations
+
 import argparse
+import sys
+import threading
+import wave
+from datetime import datetime
+from typing import Any
+
+import numpy as np
+
+try:
+    import sounddevice as sd
+except (ImportError, OSError):
+    sd = None
+
+
+def has_input_device(devices: Any = None) -> bool:
+    if devices is None:
+        if sd is None:
+            return False
+        try:
+            devices = sd.query_devices()
+        except Exception:
+            return False
+    if isinstance(devices, dict):
+        iterable = [devices]
+    else:
+        iterable = list(devices)
+    for dev in iterable:
+        if isinstance(dev, dict):
+            channels = dev.get("max_input_channels", 0) or 0
+        else:
+            channels = getattr(dev, "max_input_channels", 0) or 0
+        if int(channels) > 0:
+            return True
+    return False
+
+
+def pcm_int32(samples: np.ndarray) -> np.ndarray:
+    full_audio = np.nan_to_num(samples, nan=0.0, posinf=0.0, neginf=0.0)
+    max_val = np.max(np.abs(full_audio)) if full_audio.size else 0
+    if max_val > 0:
+        normalized = full_audio / max_val
+    else:
+        normalized = full_audio
+    # float32 2147483647 rounds to 2147483648; scale in float64 and clip.
+    return np.clip(
+        normalized.astype(np.float64) * 2147483647.0,
+        -2147483648.0,
+        2147483647.0,
+    ).astype(np.int32)
+
 
 class ContinuousRecorder:
-    def __init__(self, filename="recording.wav", duration=5, fs=32000, channels=1, icao=None):
-        """
-        Initialize the ContinuousRecorder
-        
-        Args:
-            filename (str): Output filename for the recording
-            duration (int): Duration to record in seconds for each chunk
-            fs (int): Sampling frequency in Hz
-            channels (int): Number of audio channels
-            icao (str): ICAO 4-character code for the recording
-        """
+    def __init__(
+        self,
+        filename: str = "recording.wav",
+        duration: int | float | None = 5,
+        fs: int = 32000,
+        channels: int = 1,
+        icao: str | None = None,
+        require_input: bool = True,
+    ) -> None:
         self.filename = str(filename)
         self.duration = duration
         self.fs = fs
         self.channels = channels
         self.icao = icao
+        self.require_input = require_input
         self.recording = False
-        self.audio_data = []
-        self.thread = None
+        self.audio_data: list[np.ndarray] = []
+        self.thread: threading.Thread | None = None
         self.stop_event = threading.Event()
-        self.start_time = None
-        
-    def start_recording(self):
-        """
-        Start continuous recording in a separate thread
-        This method runs recording in background to allow interruption
-        """
+        self.start_time: datetime | None = None
+
+    def start_recording(self) -> None:
+        if self.require_input and not has_input_device():
+            raise RuntimeError("No input audio device (max_input_channels > 0).")
         self.recording = True
         self.stop_event.clear()
+        self.audio_data = []
         self.start_time = datetime.now()
-        self.thread = threading.Thread(target=self._record)
-        self.thread.daemon = True
+        self.thread = threading.Thread(target=self._record, daemon=True)
         self.thread.start()
         print("Recording started... Press Ctrl+C or call stop_recording() to stop")
-        
-    def stop_recording(self):
-        """
-        Stop recording and save the audio to file
-        This method stops the recording thread and saves the combined audio
-        """
+
+    def stop_recording(self) -> bool:
         self.recording = False
         self.stop_event.set()
-        if self.thread:
+        if self.thread is not None:
             self.thread.join()
+            self.thread = None
+        if not self.audio_data:
+            print("Nothing was saved; no audio captured.")
+            return False
         self._save_audio()
         print("Recording stopped and saved to", self.filename)
-        
-    def _record(self):
-        """
-        Internal method to record audio chunks
-        This method records audio in chunks and stores them in memory
-        """
-        while self.recording and not self.stop_event.is_set():
-            # Record a chunk of audio
-            chunk = sd.rec(int(self.duration * self.fs), samplerate=self.fs, channels=self.channels)
-            sd.wait()  # Wait for recording to complete
-            self.audio_data.append(chunk)
-            
-    def _process_chunk(self, chunk):
-        """
-        Process audio chunk for noise reduction
-        Applies a simple noise gate to remove low-amplitude noise
-        
-        Args:
-            chunk (numpy.ndarray): Audio chunk to process
-            
-        Returns:
-            numpy.ndarray: Processed audio chunk
-        """
-        # Simple noise gate threshold for 80dB S/N ratio
-        threshold = 0.0001  # Adjust based on your noise floor
-        chunk[np.abs(chunk) < threshold] = 0
-        return chunk
-        
-    def _save_audio(self):
-        """
-        Save all recorded chunks to a WAV file
-        This method combines all audio chunks and saves them with metadata in filename
-        """
+        return True
+
+    def _record(self) -> None:
+        if sd is None:
+            return
+        frames: list[np.ndarray] = []
+        captured = 0
+        target: int | None
+        if self.duration is None:
+            target = None
+        else:
+            target = int(float(self.duration) * self.fs)
+
+        def callback(indata: np.ndarray, frame_count: int, time_info: Any, status: Any) -> None:
+            nonlocal captured
+            frames.append(indata.copy())
+            captured += frame_count
+            if self.stop_event.is_set():
+                raise sd.CallbackStop
+            if target is not None and captured >= target:
+                raise sd.CallbackStop
+
+        with sd.InputStream(
+            samplerate=self.fs, channels=self.channels, callback=callback
+        ):
+            while not self.stop_event.is_set():
+                if target is not None and captured >= target:
+                    break
+                self.stop_event.wait(0.1)
+
+        if frames:
+            combined = np.concatenate(frames, axis=0)
+            if target is not None:
+                combined = combined[:target]
+            self.audio_data.append(combined)
+
+    def _save_audio(self) -> None:
         if not self.audio_data:
             return
-            
-        # Concatenate all chunks
         full_audio = np.concatenate(self.audio_data, axis=0)
-        
-        # Add datetime range to filename
-        end_time = datetime.now()
-        start_str = self.start_time.strftime("%Y%m%d_%H%M%S")
-        end_str = end_time.strftime("%Y%m%d_%H%M%S")
-        base_name, ext = self.filename.rsplit('.', 1)
-        
-        # Calculate mean and range of audio data
-        mean_val = np.mean(full_audio)
-        range_val = np.max(full_audio) - np.min(full_audio)
-        
-        # Format mean and range to fixed precision
-        mean_str = f"{mean_val:.3f}"
-        range_str = f"{range_val:.3f}"
-        
-        # Add ICAO code to filename if provided
-        icao_part = ""
-        if self.icao is not None and self.icao != "":
-            icao_part = f"_{self.icao}"
-        
-        self.filename = f"{base_name}{icao_part}_{start_str}_to_{end_str}_mean_{mean_str}_range_{range_str}.{ext}"
-        
-
-        # Handle potential NaN or infinite values
-        # Replace NaN with 0 and clip infinite values
-        full_audio = np.nan_to_num(full_audio, nan=0.0, posinf=0.0, neginf=0.0)
-        
-        # Normalize audio to [-1, 1] range
-        # Find the maximum absolute value to normalize
-        max_val = np.max(np.abs(full_audio))
-        if max_val > 0:
-            normalized_audio = full_audio / max_val
-        else:
-            normalized_audio = full_audio
-            
-        # Scale to 32-bit range [-2147483648, 2147483647]
-        scaled_audio = (normalized_audio * 2147483647).astype(np.int32)
-        
-        # Save to WAV file
-        with wave.open(self.filename, 'w') as wf:
+        scaled = pcm_int32(full_audio)
+        with wave.open(self.filename, "w") as wf:
             wf.setnchannels(self.channels)
-            wf.setsampwidth(4)  # 32-bit audio
+            wf.setsampwidth(4)
             wf.setframerate(self.fs)
-            wf.writeframes(scaled_audio.tobytes())
+            wf.writeframes(scaled.tobytes())
 
-def main():
-    """
-    Main function to parse command line arguments and run the recorder
-    This function handles the command line interface for the audio recorder
-    """
-    parser = argparse.ArgumentParser(description='Record audio for a specified duration')
-    parser.add_argument('--duration', type=int, default=5, help='Duration to record in seconds (default: 5)')
-    parser.add_argument('--filename', type=str, default='recording.wav', help='Output filename (default: recording.wav)')
-    parser.add_argument('--icao', type=str, default=None, help='ICAO 4-character code (max 10 alphanumeric characters)')
-    
-    args = parser.parse_args()
-    
-    # Validate ICAO code
+
+class SessionRecorder:
+    """In-process mic capture that runs until stop()."""
+
+    def __init__(self, require_input: bool = True) -> None:
+        self.require_input = require_input
+        self._rec: ContinuousRecorder | None = None
+
+    def start(self, filename: str, sample_rate_hz: int) -> None:
+        rec = ContinuousRecorder(
+            filename=filename,
+            duration=None,
+            fs=sample_rate_hz,
+            require_input=self.require_input,
+        )
+        rec.start_recording()
+        self._rec = rec
+
+    def stop(self) -> bool:
+        if self._rec is None:
+            return False
+        saved = self._rec.stop_recording()
+        self._rec = None
+        return saved
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Record audio for a specified duration")
+    parser.add_argument(
+        "--duration",
+        type=int,
+        default=5,
+        help="Duration to record in seconds (default: 5)",
+    )
+    parser.add_argument(
+        "--filename",
+        type=str,
+        default="recording.wav",
+        help="Output filename (default: recording.wav)",
+    )
+    parser.add_argument(
+        "--icao",
+        type=str,
+        default=None,
+        help="ICAO 4-character code (max 10 alphanumeric characters)",
+    )
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+
     if args.icao is not None:
         if not args.icao:
             args.icao = None
         elif not args.icao.isalnum() or len(args.icao) > 10:
-            raise ValueError("ICAO code must be alphanumeric and no more than 10 characters")
-    
-    # Create recorder instance
-    recorder = ContinuousRecorder(filename=args.filename, duration=args.duration, icao=args.icao)
-    
-    # Start recording
+            parser.error("--icao must be alphanumeric and no more than 10 characters")
+
+    recorder = ContinuousRecorder(
+        filename=args.filename, duration=args.duration, icao=args.icao
+    )
     recorder.start_recording()
-    
     try:
-        # Wait for the specified duration
-        time.sleep(args.duration)
-        print(f"\nStopping recording after {args.duration} seconds...")
+        while recorder.thread is not None and recorder.thread.is_alive():
+            recorder.thread.join(0.2)
+        print(f"\nFinished recording after {args.duration} seconds...")
         recorder.stop_recording()
     except KeyboardInterrupt:
-        print("\nStopping recording...")
+        print("\nStopping recording early...")
         recorder.stop_recording()
+    return 0
+
 
 if __name__ == "__main__":
-    """
-    Entry point of the script
-    This runs the main function when the script is executed directly
-    """
-    main()
+    raise SystemExit(main())
