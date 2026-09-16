@@ -182,7 +182,7 @@ class FenceMonitor:
                     self._latched.add(pos.icao24)
                     print(f"CAPTURE ENTER {pos.icao24} {pos.callsign}")
                     self.session.capture_enter(pos.icao24, pos.callsign, received_at)
-            else:
+            elif self._known_outside_volume(pos):
                 self._latched.discard(pos.icao24)
         self.tick()
 
@@ -191,6 +191,14 @@ class FenceMonitor:
 
     def shutdown(self) -> None:
         self.session.close()
+
+    def _known_outside_volume(self, pos: Position) -> bool:
+        settings = self.config.geofence
+        if not in_geofence(pos.lat, pos.lon, settings):
+            return True
+        if pos.alt_baro_ft is not None and pos.alt_baro_ft > settings.alt_baro_max_ft:
+            return True
+        return False
 
 
 def haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

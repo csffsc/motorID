@@ -203,6 +203,17 @@ class FenceMonitorTests(unittest.TestCase):
         self.assertEqual(self.recorder.started, [])
         self.assertEqual(list(Path(self.tmpdir.name).glob("*.json")), [])
 
+    def test_blank_altitude_after_enter_does_not_unlatch_or_reenter(self) -> None:
+        self._enter("AAA111")
+        first_deadline = self.monitor.session.deadline_mono
+        self.clock.advance(10)
+        self._enter("AAA111", alt="")
+        self.clock.advance(5)
+        self._enter("AAA111", alt="3000")
+        data = self._sidecar("uuid-one")
+        self.assertEqual(len(data["flights"]), 1)
+        self.assertEqual(self.monitor.session.deadline_mono, first_deadline)
+
     def test_record_off_still_writes_sidecar_without_wav(self) -> None:
         self.monitor = FenceMonitor(
             _config(self.tmpdir.name, enabled=False, idle=90),
