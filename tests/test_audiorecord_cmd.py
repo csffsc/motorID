@@ -129,6 +129,14 @@ class AudiorecordMainWiringTests(unittest.TestCase):
         self.assertIn("yeti", stderr.getvalue())
         self.assertIn("USB Audio", stderr.getvalue())
 
+    def test_default_input_index_reads_sounddevice_pair(self):
+        class FakeInputOutputPair:
+            def __getitem__(self, index):
+                return (4, 0)[index]
+
+        _FAKE_SD.default.device = FakeInputOutputPair()
+        self.assertEqual(audiorecord_cmd._default_input_index(), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

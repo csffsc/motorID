@@ -3,6 +3,7 @@ import unittest
 from audio_device import (
     PREFERRED_SAMPLERATE,
     USB_FALLBACK_SAMPLERATE,
+    coerce_default_input_index,
     device_spec_from_cli_and_env,
     resolve_input_device_index,
     resolve_samplerate,
@@ -100,6 +101,37 @@ class ResolveInputDeviceTests(unittest.TestCase):
     def test_rejects_out_of_range_index(self):
         with self.assertRaises(ValueError):
             resolve_input_device_index("9", _pi_field_devices())
+
+
+class CoerceDefaultInputIndexTests(unittest.TestCase):
+    def test_none(self) -> None:
+        self.assertIsNone(coerce_default_input_index(None))
+
+    def test_int(self) -> None:
+        self.assertEqual(coerce_default_input_index(3), 3)
+
+    def test_negative_int_is_unset(self) -> None:
+        self.assertIsNone(coerce_default_input_index(-1))
+
+    def test_list_pair(self) -> None:
+        self.assertEqual(coerce_default_input_index([1, 0]), 1)
+
+    def test_tuple_pair(self) -> None:
+        self.assertEqual(coerce_default_input_index((2, 0)), 2)
+
+    def test_sounddevice_input_output_pair(self) -> None:
+        """sounddevice.default.device is _InputOutputPair, not list/tuple/int."""
+
+        class FakeInputOutputPair:
+            def __init__(self, inp: int, out: int) -> None:
+                self._pair = (inp, out)
+
+            def __getitem__(self, index: int) -> int:
+                return self._pair[index]
+
+        pair = FakeInputOutputPair(2, 0)
+        self.assertNotIsInstance(pair, (list, tuple, int))
+        self.assertEqual(coerce_default_input_index(pair), 2)
 
 
 class ResolveSamplerateTests(unittest.TestCase):

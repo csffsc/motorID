@@ -10,6 +10,7 @@ import sys
 from audio_device import (
     PREFERRED_SAMPLERATE,
     USB_FALLBACK_SAMPLERATE,
+    coerce_default_input_index,
     device_spec_from_cli_and_env,
     resolve_input_device_index,
     resolve_samplerate,
@@ -167,16 +168,7 @@ def _input_rate_supported(device, samplerate, channels=1):
 
 
 def _default_input_index():
-    default_device = sd.default.device
-    if default_device is None:
-        return None
-    if isinstance(default_device, (list, tuple)):
-        index = default_device[0]
-    else:
-        index = default_device
-    if isinstance(index, int) and index >= 0:
-        return index
-    return None
+    return coerce_default_input_index(sd.default.device)
 
 
 def _device_default_samplerate(devices, index):

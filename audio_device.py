@@ -13,6 +13,29 @@ PREFERRED_SAMPLERATE = 32000
 USB_FALLBACK_SAMPLERATE = 48000
 
 
+def coerce_default_input_index(default_device):
+    """Input index from sounddevice.default.device.
+
+    That value is often an `_InputOutputPair`, not a list, tuple, or int.
+    """
+    if default_device is None:
+        return None
+    if isinstance(default_device, bool):
+        return None
+    if isinstance(default_device, int):
+        index = default_device
+    else:
+        try:
+            index = default_device[0]
+        except (TypeError, IndexError, KeyError):
+            return None
+    if isinstance(index, bool):
+        return None
+    if isinstance(index, int) and index >= 0:
+        return index
+    return None
+
+
 def device_spec_from_cli_and_env(cli_device, environ=None):
     """CLI `--device` wins; else MOTORID_AUDIO_DEVICE; else None (auto)."""
     if environ is None:
