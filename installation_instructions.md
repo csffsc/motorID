@@ -12,9 +12,11 @@
 | Record | 90 s, one at a time |
 | Stream | SBS1 `MSG,3` only |
 
-Env: `DUMP1090_HOST`, `DUMP1090_PORT` (default 30003), `MOTORID_RECORD` (`1`/`0`). A breach prints ICAO, flight, alt, lat/lon, distance. Leave or climb clears the latch. Ctrl+C stops. WAV is 32 kHz mono 32-bit, named `recording_<ICAO>_…_mean_X_range_Y.wav` in the cwd. `--icao` on the recorder is alphanumeric, max 10.
+Env: `DUMP1090_HOST`, `DUMP1090_PORT` (default 30003), `MOTORID_RECORD` (`1`/`0`), `MOTORID_AUDIO_DEVICE` (capture index or name substring). A breach prints ICAO, flight, alt, lat/lon, distance. Leave or climb clears the latch. Ctrl+C stops. WAV is mono 32-bit, named `recording_<ICAO>_…_mean_X_range_Y.wav` in the cwd. Sample rate is **32 kHz** when the card supports it natively; otherwise **48 kHz** (or the USB device default). `--icao` on the recorder is alphanumeric, max 10. `--device` selects the capture device; `geofence.py` passes it through from `MOTORID_AUDIO_DEVICE`.
 
 `requirements.txt` is `numpy` and `sounddevice` for the recorder. `geofence.py` is stdlib. Python **3.12 or 3.13**: current numpy 2.5 needs ≥3.12; 3.13 needs numpy ≥2.1. `sounddevice` is ≥3.7.
+
+Tests (no mic or RTL-SDR required): `python3 -m unittest discover -s tests -v`
 
 ---
 
@@ -32,18 +34,69 @@ sdrpi’s `/usr/bin/python3` is 3.13.5; `python3` works if that is what `python3
 
 ```bash
 ss -lntp | grep 30003
+arecord -l
 .venv/bin/python -c "import sounddevice as sd; print(sd.query_devices())"
 .venv/bin/python audiorecord_cmd.py --duration 5 --filename recording.wav
 .venv/bin/python geofence.py
 ```
 
-Need an input with `max_input_channels > 0`. Electret goes into a USB ADC with plug-in power (Pi 3.5 mm is out only). Stick + sound card: use a solid 5.1 V / 3 A USB-C supply.
+Need an input with `max_input_channels > 0`. Use the **USB Audio** device, not `bcm2835`. The outdoor electret is the ETS ML1-WPCF into an MLI-1U USB interface (Pi 3.5 mm is out only). Stick + sound card: use a solid 5.1 V / 3 A USB-C supply, and a powered USB hub if they share the bus.
 
 Watch only: `MOTORID_RECORD=0 .venv/bin/python geofence.py`
 
 - Connection refused → start readsb/dump1090
 - PortAudio / no input → `libportaudio2` or the USB card
 - Recorder not found → run from the repo with `.venv/bin/python`
+
+---
+
+## Raspberry Pi: MLI-1U + ML1-WPCF
+
+The field recorder is an ETS **ML1-WPCF** outdoor electret into an ETS **MLI-1U** USB microphone interface. The Pi 3.5 mm jack is **output-only**; do not plug the microphone there.
+
+### Hardware
+
+1. Plug the ML1-WPCF **3.5 mm** connector into the MLI-1U **mic** jack.
+2. Plug the MLI-1U **USB** cable into the Raspberry Pi. The MLI-1U is class-compliant USB Audio (no vendor driver).
+3. Keep the microphone cable **≤ 25 ft** (ML1 limit).
+4. If the MLI-1U shares the Pi USB bus with the RTL-SDR stick, put both on a **powered USB hub**. Use a solid 5.1 V / 3 A USB-C supply for the Pi.
+
+On the MLI-1U box:
+
+- **Mute off** (mute indicator not lit).
+- Low-cut in the **20–150 Hz** range. For wind, set it near **20–50 Hz**.
+- Do **not** use the **200 Hz–1.5 kHz** low-cut range. That band removes engine, prop, and tire rumble.
+- **Gain:** start at mid-travel. Leave headroom so a close flyover or a tractor does not clip.
+
+Datasheets: [MLI-1U](https://www.etsnm.com/wp-content/uploads/2024/04/MLI-1U.pdf), [ML1-WPCF](https://www.etsnm.com/wp-content/uploads/2024/04/ML1-WPCF.pdf).
+
+### Pick USB Audio, not bcm2835
+
+```bash
+arecord -l
+.venv/bin/python -c "import sounddevice as sd; print(sd.query_devices())"
+```
+
+Choose the **USB Audio** capture device. `bcm2835` is the Pi analog/HDMI output path.
+
+### Device selection and sample rate
+
+`audiorecord_cmd.py --device` takes a PortAudio **index** or a **name substring**. `geofence.py` passes that through as `--device` from `MOTORID_AUDIO_DEVICE`.
+
+| Spec | Result |
+|---|---|
+| `--device USB` or `MOTORID_AUDIO_DEVICE=USB` | First capture device whose name contains `USB` |
+| `--device 1` or `MOTORID_AUDIO_DEVICE=1` | PortAudio device index 1 |
+| Unset | Prefer a USB capture device if one exists; otherwise PortAudio’s default |
+
+CLI `--device` overrides the env var.
+
+motorID asks for **32 kHz**. Many USB Audio Class devices do not offer that rate. If 32 kHz is not native, the recorder uses **48000**, or the device default if 48 kHz is not native either, so PortAudio does not fail or resample badly. Peak-normalization of the WAV is unchanged.
+
+```bash
+MOTORID_AUDIO_DEVICE=USB .venv/bin/python geofence.py
+.venv/bin/python audiorecord_cmd.py --duration 5 --device USB --filename recording.wav
+```
 
 ---
 
@@ -67,7 +120,7 @@ DUMP1090_HOST=100.69.136.21 .venv/bin/python geofence.py
 MOTORID_RECORD=1 .venv/bin/python geofence.py
 ```
 
-`MOTORID_RECORD=1` uses whatever mic the Mac has. For that, `brew install portaudio` before pip.
+`MOTORID_RECORD=1` uses whatever mic the Mac has (`MOTORID_AUDIO_DEVICE` / `--device` still apply). For that, `brew install portaudio` before pip.
 
 - Connection refused → Tailscale down, or `nc -vz sdrpi 30003` fails
 - Recorder not found → run from the repo with `.venv/bin/python`

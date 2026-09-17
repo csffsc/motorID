@@ -43,6 +43,30 @@ WAV_RECORDING_SECONDS = 90
 audio_in_progress = False
 audio_lock = threading.Lock()
 
+
+def audio_device_arg(environ=None):
+    """MOTORID_AUDIO_DEVICE: index or name substring. Blank/unset means auto."""
+    if environ is None:
+        environ = os.environ
+    raw = environ.get("MOTORID_AUDIO_DEVICE")
+    if raw is None or not str(raw).strip():
+        return None
+    return str(raw).strip()
+
+
+def build_audiorecord_cmd(icao, duration=WAV_RECORDING_SECONDS, device=None):
+    cmd = [
+        sys.executable,
+        AUDIORECORD_CMD,
+        "--duration",
+        str(duration),
+        "--icao",
+        str(icao),
+    ]
+    if device is not None and str(device).strip() != "":
+        cmd.extend(["--device", str(device)])
+    return cmd
+
 def haversine_distance(lat1, lon1, lat2, lon2):
     """Calculate distance between two points in kilometers"""
     R = 6371
@@ -82,14 +106,11 @@ def trigger_action(icao, flight, lat, lon, altitude):
         try:
             print(f"   Recording Audio, duration of: {WAV_RECORDING_SECONDS}")
             result = subprocess.run(
-                [
-                    sys.executable,
-                    AUDIORECORD_CMD,
-                    "--duration",
-                    str(WAV_RECORDING_SECONDS),
-                    "--icao",
-                    str(icao),
-                ],
+                build_audiorecord_cmd(
+                    icao,
+                    WAV_RECORDING_SECONDS,
+                    audio_device_arg(),
+                ),
                 check=True,
                 capture_output=True,
                 text=True,
@@ -128,7 +149,13 @@ def monitor_network():
     # Start dump1090 with network support
     print("Starting dump1090/readsb monitoring...")
     print(f"Connecting to {DUMP1090_HOST}:{DUMP1090_PORT}")
-    print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}\n")
+    print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}")
+    device = audio_device_arg()
+    if device:
+        print(f"Audio device: {device} (MOTORID_AUDIO_DEVICE)")
+    else:
+        print("Audio device: auto (prefer USB capture)")
+    print()
     
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.connect((DUMP1090_HOST, DUMP1090_PORT))
