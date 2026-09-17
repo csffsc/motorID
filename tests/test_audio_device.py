@@ -74,7 +74,7 @@ class ResolveInputDeviceTests(unittest.TestCase):
                 "default_samplerate": 44100.0,
             },
         ]
-        index = resolve_input_device_index(None, devices, default_index=1)
+        index = resolve_input_device_index(None, devices)
         self.assertIsNone(index)
 
     def test_name_substring_picks_usb_audio(self):
@@ -131,6 +131,15 @@ class ResolveSamplerateTests(unittest.TestCase):
             is_supported=lambda _rate: False,
         )
         self.assertEqual(rate, 44100)
+
+    def test_uses_48k_when_device_default_unknown(self):
+        rate = resolve_samplerate(
+            preferred=PREFERRED_SAMPLERATE,
+            fallback=USB_FALLBACK_SAMPLERATE,
+            device_default=None,
+            is_supported=lambda _rate: False,
+        )
+        self.assertEqual(rate, USB_FALLBACK_SAMPLERATE)
 
 
 if __name__ == "__main__":

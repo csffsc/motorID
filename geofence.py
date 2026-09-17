@@ -10,6 +10,8 @@ import threading
 import time
 from datetime import datetime
 
+from audio_device import device_spec_from_cli_and_env
+
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 AUDIORECORD_CMD = os.path.join(SCRIPT_DIR, "audiorecord_cmd.py")
 
@@ -48,10 +50,7 @@ def audio_device_arg(environ=None):
     """MOTORID_AUDIO_DEVICE: index or name substring. Blank/unset means auto."""
     if environ is None:
         environ = os.environ
-    raw = environ.get("MOTORID_AUDIO_DEVICE")
-    if raw is None or not str(raw).strip():
-        return None
-    return str(raw).strip()
+    return device_spec_from_cli_and_env(None, environ)
 
 
 def build_audiorecord_cmd(icao, duration=WAV_RECORDING_SECONDS, device=None):
@@ -125,6 +124,8 @@ def trigger_action(icao, flight, lat, lon, altitude):
                 
         except subprocess.CalledProcessError as e:
             print(f"   ERROR: subprocess failed with return code {e.returncode}")
+            if e.stdout:
+                print(f"   STDOUT: {e.stdout}")
             print(f"   Error output: {e.stderr}")
         except FileNotFoundError:
             print("   ERROR: audiorecord_cmd.py not found at specified path")

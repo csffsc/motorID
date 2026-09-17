@@ -5,6 +5,7 @@ import threading
 import time
 from datetime import datetime
 import argparse
+import sys
 
 from audio_device import (
     PREFERRED_SAMPLERATE,
@@ -183,10 +184,10 @@ def _device_default_samplerate(devices, index):
     if lookup is None:
         lookup = _default_input_index()
     if lookup is None or lookup < 0 or lookup >= len(devices):
-        return PREFERRED_SAMPLERATE
+        return None
     rate = devices[lookup].get("default_samplerate")
     if not rate:
-        return PREFERRED_SAMPLERATE
+        return None
     return int(rate)
 
 
@@ -220,8 +221,8 @@ def main():
     try:
         index = resolve_input_device_index(spec, devices)
     except ValueError as exc:
-        print(exc)
-        print(sd.query_devices())
+        print(exc, file=sys.stderr)
+        print(sd.query_devices(), file=sys.stderr)
         raise SystemExit(2) from exc
 
     fs = resolve_samplerate(

@@ -87,15 +87,17 @@ Choose the **USB Audio** capture device. `bcm2835` is the Pi analog/HDMI output 
 |---|---|
 | `--device USB` or `MOTORID_AUDIO_DEVICE=USB` | First capture device whose name contains `USB` |
 | `--device 1` or `MOTORID_AUDIO_DEVICE=1` | PortAudio device index 1 |
+| `--device "USB Audio"` | Same, quoted so the space is one argument |
 | Unset | Prefer a USB capture device if one exists; otherwise PortAudio’s default |
 
-CLI `--device` overrides the env var.
+CLI `--device` overrides the env var. If `query_devices()` only shows `pulse`/`default`, set `MOTORID_AUDIO_DEVICE` to the USB `hw:` entry so PortAudio does not resample through Pulse.
 
 motorID asks for **32 kHz**. Many USB Audio Class devices do not offer that rate. If 32 kHz is not native, the recorder uses **48000**, or the device default if 48 kHz is not native either, so PortAudio does not fail or resample badly. Peak-normalization of the WAV is unchanged.
 
 ```bash
 MOTORID_AUDIO_DEVICE=USB .venv/bin/python geofence.py
 .venv/bin/python audiorecord_cmd.py --duration 5 --device USB --filename recording.wav
+.venv/bin/python audiorecord_cmd.py --duration 5 --device "USB Audio"
 ```
 
 ---

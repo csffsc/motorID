@@ -56,15 +56,12 @@ def _spec_as_index(spec):
     return None
 
 
-def resolve_input_device_index(spec, devices, default_index=None):
+def resolve_input_device_index(spec, devices):
     """Return a capture-device index, or None to leave PortAudio's default.
 
-    Unset spec: first USB capture device if one exists, otherwise None.
-    `default_index` is accepted for callers that know PortAudio's default;
-    auto-select still returns None when no USB capture device is present so
+    Unset spec: first USB capture device if one exists, otherwise None so
     `sd.rec(device=None)` keeps host default behavior.
     """
-    del default_index
     devices = list(devices)
     if spec is None or (isinstance(spec, str) and not str(spec).strip()):
         for index, device in enumerate(devices):
