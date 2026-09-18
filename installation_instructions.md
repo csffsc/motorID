@@ -20,7 +20,7 @@ WAV is 32 kHz mono 32-bit, named `recording_<ICAO>_…_mean_X_range_Y.wav` under
 
 `requirements.txt` is `numpy` and `sounddevice` for the recorder. `geofence.py` is stdlib. Python **3.12 or 3.13**: current numpy 2.5 needs ≥3.12; 3.13 needs numpy ≥2.1. `sounddevice` is ≥3.7.
 
-Tests (no stick or mic): `python3 -m unittest discover -s tests -v`
+Tests (no stick or mic): `python3 -m unittest discover -s tests -v`. This is a checkpoint for parse, dwell, drop, path jail, and reconnect. A later commit will cover PortAudio capture and WAV write when the SDR stick and USB ADC are plugged in.
 
 ---
 
