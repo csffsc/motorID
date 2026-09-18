@@ -105,7 +105,17 @@ def build_wav_filename(
     if parsed:
         icao_part = f"_{parsed}"
     name = f"{stem}{icao_part}_{start_str}_to_{end_str}_mean_{mean_str}_range_{range_str}{ext}"
-    return os.path.join(directory, name)
+    if os.path.dirname(name) or _path_has_parent(name):
+        raise ValueError("refusing to build a WAV path outside recordings/")
+    candidate = os.path.realpath(os.path.join(directory, name))
+    recordings_real = os.path.realpath(directory)
+    try:
+        common = os.path.commonpath([recordings_real, candidate])
+    except ValueError as exc:
+        raise ValueError("WAV path must resolve under recordings/") from exc
+    if common != recordings_real:
+        raise ValueError("WAV path must resolve under recordings/")
+    return candidate
 
 
 class ContinuousRecorder:
