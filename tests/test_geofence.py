@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -95,6 +96,14 @@ class ParseMsg3Tests(unittest.TestCase):
         self.assertIsNone(geofence.parse_msg3_line("hello"))
         self.assertIsNone(geofence.parse_msg3_line("MSG,1,,,ABC123,,,,,,,,,,,"))
         self.assertIsNone(geofence.parse_msg3_line(msg3(lat="", lon="")))
+
+    def test_nonfinite_lat_lon_are_dropped(self) -> None:
+        self.assertIsNone(geofence.parse_msg3_line(msg3(lat="inf")))
+        self.assertIsNone(geofence.parse_msg3_line(msg3(lon="-inf")))
+        self.assertIsNone(geofence.parse_msg3_line(msg3(lat="nan")))
+        msg, fire = geofence.process_sbs_line(msg3(lat="inf"), geofence.VolumeDwell())
+        self.assertIsNone(msg)
+        self.assertFalse(fire)
 
 
 class InVolumeTests(unittest.TestCase):
@@ -271,6 +280,31 @@ class RecordingGateTests(unittest.TestCase):
         self.assertFalse(gate.in_progress())
         self.assertEqual(started, ["ABC123"])
 
+    def test_dropped_icao_retries_after_gate_releases(self) -> None:
+        started: list[str] = []
+        dwell = geofence.VolumeDwell(required=3)
+        gate = geofence.RecordingGate()
+        self.assertTrue(gate.try_acquire())
+
+        def start(icao: str) -> None:
+            started.append(icao)
+
+        for _ in range(3):
+            msg, fire = geofence.process_sbs_line(msg3(icao="BBB222"), dwell)
+            self.assertIsNotNone(msg)
+            assert msg is not None
+            geofence._handle_msg(msg, fire, True, gate, start, dwell)
+        self.assertEqual(started, [])
+        gate.release()
+        msg, fire = geofence.process_sbs_line(msg3(icao="BBB222"), dwell)
+        self.assertIsNotNone(msg)
+        assert msg is not None
+        geofence._handle_msg(msg, fire, True, gate, start, dwell)
+        deadline = time.time() + 2
+        while not started and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(started, ["BBB222"])
+
 
 class FakeSocket:
     def __init__(self, chunks: list[bytes]) -> None:
@@ -351,6 +385,7 @@ class MonitorNetworkTests(unittest.TestCase):
         started: list[str] = []
         line = (msg3() + "\n").encode("utf-8")
         sock = FakeSocket([line, line, line, line])
+        gate = geofence.RecordingGate()
 
         def connect(_host: str, _port: int) -> FakeSocket:
             return sock
@@ -365,9 +400,42 @@ class MonitorNetworkTests(unittest.TestCase):
             sleep_fn=sleep,
             record_audio=True,
             start_recording=lambda icao: started.append(icao),
+            gate=gate,
         )
         self.assertEqual(rc, 0)
         self.assertEqual(started, ["ABC123"])
+
+    def test_nonfinite_lat_does_not_kill_monitor(self) -> None:
+        started: list[str] = []
+        bad = (msg3(lat="inf") + "\n").encode("utf-8")
+        sock = FakeSocket([bad, b""])
+        gate = geofence.RecordingGate()
+
+        def connect(_host: str, _port: int) -> FakeSocket:
+            return sock
+
+        def sleep(_s: float) -> None:
+            raise KeyboardInterrupt
+
+        rc = geofence.monitor_network(
+            host="127.0.0.1",
+            port=30003,
+            connect_fn=connect,
+            sleep_fn=sleep,
+            record_audio=True,
+            start_recording=lambda icao: started.append(icao),
+            gate=gate,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(started, [])
+
+    def test_run_audiorecord_argv_is_duration_90_and_hex_icao(self) -> None:
+        with patch("geofence.subprocess.run") as run:
+            run.return_value = type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+            geofence._run_audiorecord("abc123")
+        argv = run.call_args[0][0]
+        self.assertEqual(argv[1], geofence.AUDIORECORD_CMD)
+        self.assertEqual(argv[2:6], ["--duration", "90", "--icao", "ABC123"])
 
     def test_geofence_duration_constant_is_ninety(self) -> None:
         self.assertEqual(geofence.WAV_RECORDING_SECONDS, 90)

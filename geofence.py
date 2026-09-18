@@ -95,6 +95,12 @@ class VolumeDwell:
             return True
         return False
 
+    def unfire(self, icao: str) -> None:
+        """Allow another in-volume update to retry after a busy drop (no thread queue)."""
+        self._fired.discard(icao)
+        if self._counts.get(icao, 0) >= self.required:
+            self._counts[icao] = max(self.required - 1, 0)
+
 
 class RecordingGate:
     """One recording at a time. Additional breaches are dropped, not queued."""
@@ -156,7 +162,9 @@ def parse_msg3_line(line: str) -> Optional[Msg3]:
     try:
         lat = float(parts[14])
         lon = float(parts[15])
-    except (ValueError, IndexError):
+    except (ValueError, IndexError, OverflowError):
+        return None
+    if not math.isfinite(lat) or not math.isfinite(lon):
         return None
     altitude_ft = parse_altitude_ft(parts[11] if len(parts) > 11 else "")
     flight = parts[10].strip() if len(parts) > 10 else ""
@@ -171,6 +179,8 @@ def parse_msg3_line(line: str) -> Optional[Msg3]:
 
 def haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Calculate distance between two points in kilometers"""
+    if not all(math.isfinite(v) for v in (lat1, lon1, lat2, lon2)):
+        raise ValueError("non-finite coordinate")
     R = 6371
     lat1, lon1, lat2, lon2 = map(math.radians, [lat1, lon1, lat2, lon2])
     dlat = lat2 - lat1
@@ -278,6 +288,8 @@ def trigger_action(
             print("   ERROR: recorder timed out; releasing lock")
         except subprocess.CalledProcessError as e:
             print(f"   ERROR: subprocess failed with return code {e.returncode}")
+            if e.stdout:
+                print(f"   Error stdout: {e.stdout}")
             print(f"   Error output: {e.stderr}")
         except FileNotFoundError:
             print("   ERROR: audiorecord_cmd.py not found at specified path")
@@ -297,7 +309,9 @@ def trigger_action(
 
 def _default_connect(host: str, port: int) -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(10.0)
     sock.connect((host, port))
+    sock.settimeout(None)
     return sock
 
 
@@ -307,6 +321,7 @@ def _handle_msg(
     record_audio: bool,
     gate: RecordingGate,
     start_recording: Optional[StartRecordingFn],
+    dwell: Optional[VolumeDwell] = None,
 ) -> None:
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     alt_text = "unknown" if msg.altitude_ft is None else f"{msg.altitude_ft}ft"
@@ -329,6 +344,8 @@ def _handle_msg(
         start_recording=start_recording,
     )
     if record_audio and thread is None:
+        if dwell is not None:
+            dwell.unfire(msg.icao)
         return
     print(f"[{timestamp}] Action triggered for {msg.icao}, {msg.flight}")
 
@@ -348,10 +365,13 @@ def _consume_sbs(
         text = data.decode("utf-8", errors="ignore")
         buffer, lines, overflow = feed_sbs_buffer(buffer, text, SBS_BUFFER_MAX)
         for line in lines:
-            msg, should_fire = process_sbs_line(line, dwell)
-            if msg is None:
-                continue
-            _handle_msg(msg, should_fire, record_audio, gate, start_recording)
+            try:
+                msg, should_fire = process_sbs_line(line, dwell)
+                if msg is None:
+                    continue
+                _handle_msg(msg, should_fire, record_audio, gate, start_recording, dwell)
+            except Exception as exc:
+                print(f"ERROR: skipping SBS line: {exc}")
         if overflow:
             print("SBS line buffer exceeded 64 KiB without a newline; dropping connection")
             return "overflow"
