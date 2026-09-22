@@ -10,6 +10,8 @@ import threading
 import time
 from datetime import datetime
 
+from audio_device import device_spec_from_cli_and_env
+
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 AUDIORECORD_CMD = os.path.join(SCRIPT_DIR, "audiorecord_cmd.py")
 
@@ -35,13 +37,34 @@ RECORD_AUDIO = _env_flag("MOTORID_RECORD", default=sys.platform != "darwin")
 #42.518000, -71.108000
 FENCE_CENTER_LAT = 42.52862
 FENCE_CENTER_LON = -71.34803
-FENCE_RADIUS_KM = 8.8
-ALTITUDE_BREACH_FT = 7500
+FENCE_RADIUS_KM = 4.0
+ALTITUDE_BREACH_FT = 10000
 WAV_RECORDING_SECONDS = 90
 
 # Global flag to track if audio recording is in progress
 audio_in_progress = False
 audio_lock = threading.Lock()
+
+
+def audio_device_arg(environ=None):
+    """MOTORID_AUDIO_DEVICE: index or name substring. Blank/unset means auto."""
+    if environ is None:
+        environ = os.environ
+    return device_spec_from_cli_and_env(None, environ)
+
+
+def build_audiorecord_cmd(icao, duration=WAV_RECORDING_SECONDS, device=None):
+    cmd = [
+        sys.executable,
+        AUDIORECORD_CMD,
+        "--duration",
+        str(duration),
+        "--icao",
+        str(icao),
+    ]
+    if device is not None and str(device).strip() != "":
+        cmd.extend(["--device", str(device)])
+    return cmd
 
 def haversine_distance(lat1, lon1, lat2, lon2):
     """Calculate distance between two points in kilometers"""
@@ -82,14 +105,11 @@ def trigger_action(icao, flight, lat, lon, altitude):
         try:
             print(f"   Recording Audio, duration of: {WAV_RECORDING_SECONDS}")
             result = subprocess.run(
-                [
-                    sys.executable,
-                    AUDIORECORD_CMD,
-                    "--duration",
-                    str(WAV_RECORDING_SECONDS),
-                    "--icao",
-                    str(icao),
-                ],
+                build_audiorecord_cmd(
+                    icao,
+                    WAV_RECORDING_SECONDS,
+                    audio_device_arg(),
+                ),
                 check=True,
                 capture_output=True,
                 text=True,
@@ -104,6 +124,8 @@ def trigger_action(icao, flight, lat, lon, altitude):
                 
         except subprocess.CalledProcessError as e:
             print(f"   ERROR: subprocess failed with return code {e.returncode}")
+            if e.stdout:
+                print(f"   STDOUT: {e.stdout}")
             print(f"   Error output: {e.stderr}")
         except FileNotFoundError:
             print("   ERROR: audiorecord_cmd.py not found at specified path")
@@ -128,7 +150,14 @@ def monitor_network():
     # Start dump1090 with network support
     print("Starting dump1090/readsb monitoring...")
     print(f"Connecting to {DUMP1090_HOST}:{DUMP1090_PORT}")
-    print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}\n")
+    print(f"Fence: {FENCE_RADIUS_KM} km, ≤ {ALTITUDE_BREACH_FT} ft")
+    print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}")
+    device = audio_device_arg()
+    if device:
+        print(f"Audio device: {device} (MOTORID_AUDIO_DEVICE)")
+    else:
+        print("Audio device: auto (prefer USB capture)")
+    print()
     
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.connect((DUMP1090_HOST, DUMP1090_PORT))
