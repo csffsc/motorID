@@ -1,14 +1,14 @@
 # Install and run
 
-`geofence.py` reads SBS1 on port 30003. On a new breach (inside 8.8 km, ≤ 7500 ft) it runs `audiorecord_cmd.py` for 90 s. One venv for both scripts; always use `.venv/bin/python`.
+`geofence.py` reads SBS1 on port 30003. On a new breach (inside 4 km, ≤ 10000 ft) it runs `audiorecord_cmd.py` for 90 s. One venv for both scripts; always use `.venv/bin/python`.
 
 ## Shared
 
 | | |
 |---|---|
 | Center | 42.52862, −71.34803 |
-| Radius | 8.8 km |
-| Altitude | ≤ 7500 ft |
+| Radius | 4 km |
+| Altitude | ≤ 10000 ft |
 | Record | 90 s, one at a time |
 | Stream | SBS1 `MSG,3` only |
 

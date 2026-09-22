@@ -37,8 +37,8 @@ RECORD_AUDIO = _env_flag("MOTORID_RECORD", default=sys.platform != "darwin")
 #42.518000, -71.108000
 FENCE_CENTER_LAT = 42.52862
 FENCE_CENTER_LON = -71.34803
-FENCE_RADIUS_KM = 8.8
-ALTITUDE_BREACH_FT = 7500
+FENCE_RADIUS_KM = 4.0
+ALTITUDE_BREACH_FT = 10000
 WAV_RECORDING_SECONDS = 90
 
 # Global flag to track if audio recording is in progress
@@ -150,6 +150,7 @@ def monitor_network():
     # Start dump1090 with network support
     print("Starting dump1090/readsb monitoring...")
     print(f"Connecting to {DUMP1090_HOST}:{DUMP1090_PORT}")
+    print(f"Fence: {FENCE_RADIUS_KM} km, ≤ {ALTITUDE_BREACH_FT} ft")
     print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}")
     device = audio_device_arg()
     if device:
