@@ -349,6 +349,9 @@ class ConsoleTests(unittest.TestCase):
             "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/{Service}/MapServer/tile/{z}/{y}/{x}",
             text,
         )
+        self.assertIn("function isChartTile", text)
+        self.assertIn("0xff", text)
+        self.assertIn("0xd8", text)
 
 
 if __name__ == "__main__":

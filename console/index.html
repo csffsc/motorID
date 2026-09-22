@@ -173,6 +173,7 @@ const state = {
   panX: 0,
   panY: 0,
   zoom: null,
+  chartZoomMax: null,
   plotScale: 1,
   tileFailed: false,
   drag: null,
@@ -184,6 +185,8 @@ const tip = document.getElementById("tip");
 const tileCache = new Map();
 let painting = false;
 let paintQueued = false;
+let chartProbe = 0;
+let chartPending = false;
 
 function tileSrc(service, z, y, x) {
   return TILE_URL.replace("{Service}", service).replace("{z}", z).replace("{y}", y).replace("{x}", x);
@@ -272,13 +275,20 @@ async function loadTakes() {
   document.getElementById("status").textContent = state.takes.length + " takes";
 }
 
-async function selectTake(id) {
-  state.selected = id;
+function resetChartView() {
   state.panX = 0;
   state.panY = 0;
   state.zoom = null;
-  state.plotScale = 1;
+  state.chartZoomMax = null;
   state.tileFailed = false;
+  chartPending = false;
+  chartProbe += 1;
+}
+
+async function selectTake(id) {
+  state.selected = id;
+  resetChartView();
+  state.plotScale = 1;
   renderTakes();
   const [detail, track, layers] = await Promise.all([
     getJson("/takes/" + id),
@@ -364,6 +374,53 @@ function fitZoom(box, zmin, zmax, width, height) {
   return chosen;
 }
 
+// A cached FAA chart tile is a JPEG. An empty level is a small transparent PNG.
+function isChartTile(bytes) {
+  return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8;
+}
+
+async function chartZoomCap(service, box, zmin, zmax) {
+  const clon = (box.minLon + box.maxLon) / 2;
+  const clat = (box.minLat + box.maxLat) / 2;
+  for (let z = zmax; z >= zmin; z -= 1) {
+    const x = Math.floor(lonTile(clon, z));
+    const y = Math.floor(latTile(clat, z));
+    try {
+      const response = await fetch(tileSrc(service, z, y, x));
+      if (!response.ok) continue;
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (isChartTile(bytes)) return z;
+    } catch (error) {
+      return null;
+    }
+  }
+  return zmin;
+}
+
+function ensureChartZoom(box, width, height) {
+  const [zmin, zmax] = ZOOMS[state.basemap];
+  if (state.zoom !== null) return true;
+  if (state.chartZoomMax !== null) {
+    state.zoom = fitZoom(box, zmin, Math.min(zmax, state.chartZoomMax), width, height);
+    return true;
+  }
+  if (chartPending) return false;
+  chartPending = true;
+  const token = chartProbe;
+  const service = SERVICES[state.basemap];
+  const basemap = state.basemap;
+  chartZoomCap(service, box, zmin, zmax).then((cap) => {
+    if (token !== chartProbe || state.basemap !== basemap) return;
+    chartPending = false;
+    const limit = cap === null ? zmax : cap;
+    state.chartZoomMax = limit;
+    const live = trackBox() || box;
+    state.zoom = fitZoom(live, zmin, limit, canvas.clientWidth, canvas.clientHeight);
+    draw();
+  });
+  return false;
+}
+
 function sizeCanvas() {
   const dpr = window.devicePixelRatio || 1;
   const width = canvas.clientWidth;
@@ -417,6 +474,14 @@ function paint() {
     credit.textContent = "";
     return;
   }
+  if (state.basemap !== "plot" && state.zoom === null) {
+    const ready = ensureChartZoom(box, width, height);
+    if (!ready) {
+      credit.textContent = CREDIT;
+      status.textContent = "Loading chart";
+      return;
+    }
+  }
   const project = makeProjector(box, width, height);
   if (state.basemap !== "plot") {
     credit.textContent = CREDIT;
@@ -461,8 +526,6 @@ function makeProjector(box, width, height) {
       return [width / 2 + x / metersPerPx + state.panX, height / 2 - y / metersPerPx + state.panY];
     };
   }
-  const [zmin, zmax] = ZOOMS[state.basemap];
-  if (state.zoom === null) state.zoom = fitZoom(box, zmin, zmax, width, height);
   const z = state.zoom;
   const clon = (box.minLon + box.maxLon) / 2;
   const clat = (box.minLat + box.maxLat) / 2;
@@ -678,10 +741,7 @@ document.querySelectorAll('input[name="basemap"]').forEach((input) => {
   input.addEventListener("change", () => {
     if (!input.checked) return;
     state.basemap = input.value;
-    state.zoom = null;
-    state.panX = 0;
-    state.panY = 0;
-    state.tileFailed = false;
+    resetChartView();
     draw();
   });
 });
@@ -731,7 +791,8 @@ canvas.addEventListener("wheel", (event) => {
     state.plotScale *= event.deltaY > 0 ? 0.9 : 1.1;
     state.plotScale = Math.max(0.25, Math.min(8, state.plotScale));
   } else if (state.zoom !== null) {
-    const [zmin, zmax] = ZOOMS[state.basemap];
+    const [zmin, publishedMax] = ZOOMS[state.basemap];
+    const zmax = state.chartZoomMax == null ? publishedMax : Math.min(publishedMax, state.chartZoomMax);
     const next = state.zoom + (event.deltaY > 0 ? -1 : 1);
     state.zoom = Math.max(zmin, Math.min(zmax, next));
   }
