@@ -1,0 +1,355 @@
+import io
+import json
+import os
+import socket
+import sqlite3
+import struct
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+import wave
+
+from catalog import Catalog
+from review_api import make_server
+
+
+def _raw_bytes(catalog, take_id):
+    conn = sqlite3.connect(catalog.path)
+    try:
+        rows = conn.execute(
+            "SELECT raw FROM sbs_lines WHERE take_id=? ORDER BY id",
+            (take_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return tuple(row[0].encode("utf-8") for row in rows)
+
+
+def _write_csv(directory, name, header, rows):
+    path = os.path.join(directory, name)
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        handle.write(",".join(header) + "\n")
+        for row in rows:
+            handle.write(",".join(row) + "\n")
+    return path
+
+
+def _nasr_fixture(directory):
+    _write_csv(
+        directory,
+        "FIX_BASE.csv",
+        ["FIX_ID", "LAT_DECIMAL", "LONG_DECIMAL"],
+        [
+            ["ALPHA", "42.530", "-71.350"],
+            ["BRAVO", "42.540", "-71.340"],
+        ],
+    )
+    _write_csv(
+        directory,
+        "NAV_BASE.csv",
+        ["NAV_ID", "STATE_CODE", "LAT_DECIMAL", "LONG_DECIMAL"],
+        [["BOS", "MA", "42.535", "-71.345"]],
+    )
+    _write_csv(
+        directory,
+        "AWY_BASE.csv",
+        ["AWY_ID", "AWY_LOCATION", "AIRWAY_STRING"],
+        [
+            ["V1", "C", "ALPHA BRAVO"],
+            ["J5", "C", "ALPHA BOS"],
+            ["V2", "C", "ALPHA BRAVO"],
+            ["V3", "C", "ALPHA NOWHERE"],
+        ],
+    )
+    seg_header = [
+        "AWY_LOCATION",
+        "AWY_ID",
+        "POINT_SEQ",
+        "FROM_POINT",
+        "FROM_PT_TYPE",
+        "STATE_CODE",
+        "TO_POINT",
+        "MAG_COURSE",
+        "AWY_SEG_GAP_FLAG",
+        "GPS_MIN_ENROUTE_ALT",
+        "MIN_ENROUTE_ALT",
+    ]
+    _write_csv(
+        directory,
+        "AWY_SEG_ALT.csv",
+        seg_header,
+        [
+            ["C", "V1", "10", "ALPHA", "RP", "MA", "BRAVO", "90.00", "N", "3000", ""],
+            ["C", "J5", "10", "ALPHA", "RP", "MA", "BOS", "180.00", "N", "18000", ""],
+            ["C", "V2", "10", "ALPHA", "RP", "MA", "BRAVO", "90.00", "Y", "3000", ""],
+            ["C", "V3", "10", "ALPHA", "RP", "MA", "NOWHERE", "45.00", "N", "4000", ""],
+        ],
+    )
+
+
+class ConsoleTests(unittest.TestCase):
+    def setUp(self):
+        self._env = {
+            key: os.environ.get(key) for key in ("MOTORID_JOIN_DB", "MOTORID_NASR")
+        }
+        os.environ.pop("MOTORID_JOIN_DB", None)
+        os.environ.pop("MOTORID_NASR", None)
+        self._dir = tempfile.TemporaryDirectory()
+        self.catalog = Catalog(os.path.join(self._dir.name, "motorid.sqlite"))
+        self.httpd = make_server(self.catalog, "127.0.0.1", 0)
+        host, port = self.httpd.server_address
+        self.base = f"http://{host}:{port}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection((host, port), timeout=0.1):
+                    break
+            except OSError:
+                time.sleep(0.01)
+        else:
+            self.fail(f"review API did not listen on {host}:{port}")
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=5)
+        self.catalog.close()
+        self._dir.cleanup()
+        for key, value in self._env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def request(self, method, path, payload=None):
+        data = None
+        headers = {}
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return resp.status, resp.read(), resp.headers.get_content_type()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read(), exc.headers.get_content_type()
+
+    def _open_position_take(self):
+        take_id = self.catalog.open_take("ac90a8", "2026-09-22T04:00:00+00:00", 4.0, 10000)
+        self.catalog.insert_sbs_lines(
+            take_id,
+            [
+                {
+                    "recv_at": "2026-09-22T04:00:00+00:00",
+                    "raw": "MSG,3,first",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": "42.5300",
+                        "lon": "-71.3500",
+                        "altitude": "1200",
+                        "track": "180",
+                        "ground_speed": "90",
+                    },
+                },
+                {
+                    "recv_at": "2026-09-22T04:00:10+00:00",
+                    "raw": "MSG,1,no-position",
+                    "msg_type": "1",
+                    "parsed": {"msg_type": "1", "callsign": "N123"},
+                },
+                {
+                    "recv_at": "2026-09-22T04:00:30+00:00",
+                    "raw": "MSG,3,second",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": "42.5310",
+                        "lon": "-71.3490",
+                        "altitude": "1300",
+                    },
+                },
+                {
+                    "recv_at": "2026-09-22T04:02:00+00:00",
+                    "raw": "MSG,3,third",
+                    "msg_type": "3",
+                    "parsed": {"msg_type": "3", "lat": "42.5400", "lon": "-71.3400"},
+                },
+            ],
+        )
+        return take_id
+
+    def test_track_orders_points_and_splits_a_90_second_gap(self):
+        take_id = self._open_position_take()
+        before = _raw_bytes(self.catalog, take_id)
+        status, body, content_type = self.request("GET", f"/takes/{take_id}/track")
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "application/json")
+        payload = json.loads(body)
+        self.assertEqual(payload["take_id"], take_id)
+        self.assertEqual(payload["fence"]["lat"], 42.52862)
+        self.assertEqual(payload["fence"]["lon"], -71.34803)
+        self.assertEqual(payload["fence"]["radius_km"], 4.0)
+        self.assertEqual([point["id"] for point in payload["points"]], [1, 3, 4])
+        self.assertEqual(payload["points"][0]["lat"], 42.53)
+        self.assertEqual(payload["points"][0]["lon"], -71.35)
+        self.assertEqual(payload["points"][0]["alt_ft"], "1200")
+        self.assertEqual(payload["points"][0]["track_deg"], "180")
+        self.assertEqual(payload["points"][0]["gs_kt"], "90")
+        self.assertEqual(payload["paths"], [[0, 1], [2]])
+        self.assertNotIn("no-position", json.dumps(payload["points"]))
+        self.assertEqual(_raw_bytes(self.catalog, take_id), before)
+        status, _, _ = self.request("GET", "/takes/999/track")
+        self.assertEqual(status, 404)
+
+    def test_join_layers_and_snapshot(self):
+        take_id = self.catalog.open_take("ac90a8", "t", 4.0, 10000)
+        self.catalog.insert_snapshot(
+            take_id,
+            {"hex": "ac90a8", "lat": 42.529, "lon": -71.347},
+            "t",
+        )
+        join_path = os.path.join(self._dir.name, "extra.sqlite")
+        conn = sqlite3.connect(join_path)
+        conn.execute(
+            """
+            CREATE TABLE wind (
+                take_id INTEGER,
+                icao24 TEXT,
+                recv_at TEXT,
+                lat REAL,
+                lon REAL,
+                label TEXT
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO wind VALUES (?, 'nope', '2026-09-22T04:00:00+00:00', 42.53, -71.35, 'gust')",
+            (take_id,),
+        )
+        conn.execute(
+            "INSERT INTO wind VALUES (999, 'ac90a8', '2026-09-22T04:00:30+00:00', 42.54, -71.34, 'other')"
+        )
+        conn.execute("CREATE TABLE notes (name TEXT)")
+        conn.execute("INSERT INTO notes VALUES ('skip')")
+        conn.execute("CREATE TABLE places (lat REAL, lon REAL)")
+        conn.execute("INSERT INTO places VALUES (42.5, -71.3)")
+        conn.execute(
+            "CREATE TABLE marks (take_id INTEGER, lat REAL, lon REAL, note TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO marks VALUES (?, 42.52, -71.36, 'mark')",
+            (take_id,),
+        )
+        conn.commit()
+        conn.close()
+        missing = os.path.join(self._dir.name, "missing.sqlite")
+        os.environ["MOTORID_JOIN_DB"] = missing + os.pathsep + join_path
+        before = _raw_bytes(self.catalog, take_id)
+
+        status, body, _ = self.request("GET", f"/layers?take_id={take_id}")
+        self.assertEqual(status, 200)
+        layers = {layer["name"]: layer for layer in json.loads(body)["layers"]}
+        self.assertEqual(layers["sbs-track"]["geometry"], "path")
+        self.assertEqual(layers["snapshot"]["points"][0]["label"], "ac90a8")
+        self.assertEqual(layers["wind"]["geometry"], "path")
+        self.assertEqual(layers["wind"]["join"], "take_id")
+        self.assertEqual([point["label"] for point in layers["wind"]["points"]], ["gust"])
+        self.assertEqual(layers["wind"]["paths"], [[0]])
+        self.assertEqual(layers["marks"]["geometry"], "points")
+        self.assertEqual(layers["marks"]["points"][0]["note"], "mark")
+        self.assertNotIn("paths", layers["marks"])
+        self.assertNotIn("notes", layers)
+        self.assertNotIn("places", layers)
+        self.assertEqual(_raw_bytes(self.catalog, take_id), before)
+
+        os.environ.pop("MOTORID_JOIN_DB", None)
+        status, body, _ = self.request("GET", f"/layers?take_id={take_id}")
+        names = [layer["name"] for layer in json.loads(body)["layers"]]
+        self.assertEqual(names, ["sbs-track", "snapshot"])
+        status, _, _ = self.request("GET", "/layers")
+        self.assertEqual(status, 400)
+        status, _, _ = self.request("GET", "/layers?take_id=999")
+        self.assertEqual(status, 404)
+
+    def test_play_is_16_bit_and_audio_stays_32_bit(self):
+        take_id = self.catalog.open_take("ac90a8", "t", 4.0, 10000)
+        path = os.path.join(self._dir.name, "clip.wav")
+        with wave.open(path, "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(4)
+            handle.setframerate(32000)
+            handle.writeframes(struct.pack("<ii", 2147483647, -2147483648))
+        with open(path, "rb") as source:
+            original = source.read()
+        self.catalog.patch_audio(take_id, "clip.wav", 32000, 90, "USB", 0.1, 0.2)
+
+        status, body, content_type = self.request("GET", f"/takes/{take_id}/audio")
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "audio/wav")
+        self.assertEqual(body, original)
+
+        status, body, content_type = self.request("GET", f"/takes/{take_id}/play")
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "audio/wav")
+        self.assertTrue(body.startswith(b"RIFF"))
+        self.assertIn(b"WAVE", body[:12])
+        with wave.open(io.BytesIO(body), "rb") as handle:
+            self.assertEqual(handle.getsampwidth(), 2)
+            self.assertEqual(handle.getframerate(), 32000)
+            self.assertEqual(handle.getnchannels(), 1)
+            frames = handle.readframes(handle.getnframes())
+        self.assertEqual(struct.unpack("<hh", frames), (32767, -32768))
+        with open(path, "rb") as handle:
+            self.assertEqual(handle.read(), original)
+
+    def test_nasr_low_airways_skip_gaps_unknowns_and_jets(self):
+        nasr = os.path.join(self._dir.name, "nasr")
+        os.makedirs(nasr)
+        _nasr_fixture(nasr)
+        os.environ["MOTORID_NASR"] = nasr
+        query = (
+            "/airways?min_lat=42.52&max_lat=42.55&min_lon=-71.36&max_lon=-71.33&level=low"
+        )
+        status, body, _ = self.request("GET", query)
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertIs(payload["available"], True)
+        self.assertEqual(payload["level"], "low")
+        self.assertEqual([segment["airway_id"] for segment in payload["segments"]], ["V1"])
+        segment = payload["segments"][0]
+        self.assertEqual(segment["from_ident"], "ALPHA")
+        self.assertEqual(segment["to_ident"], "BRAVO")
+        self.assertEqual(segment["mea"], "3000")
+        self.assertEqual(segment["course"], "90.00")
+        self.assertAlmostEqual(segment["lat1"], 42.53)
+        self.assertAlmostEqual(segment["lon2"], -71.34)
+
+        status, body, _ = self.request("GET", query.replace("level=low", "level=all"))
+        ids = [segment["airway_id"] for segment in json.loads(body)["segments"]]
+        self.assertEqual(ids, ["J5", "V1"])
+
+        os.environ.pop("MOTORID_NASR", None)
+        status, body, _ = self.request("GET", "/airways")
+        self.assertEqual(json.loads(body), {"available": False, "segments": []})
+
+    def test_page_names_the_chart_services(self):
+        status, body, content_type = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "text/html")
+        text = body.decode("utf-8")
+        self.assertIn("VFR_Sectional", text)
+        self.assertIn("IFR_AreaLow", text)
+        self.assertIn(
+            "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/{Service}/MapServer/tile/{z}/{y}/{x}",
+            text,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
