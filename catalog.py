@@ -54,6 +54,40 @@ CREATE TABLE IF NOT EXISTS derived (
     submodel TEXT,
     lookup_hit INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS reviews (
+    take_id INTEGER PRIMARY KEY REFERENCES takes(id),
+    verdict TEXT NOT NULL,
+    note TEXT,
+    reviewed_at TEXT NOT NULL
+);
+"""
+
+_REVIEW_ROWS = """
+SELECT
+    takes.id AS id,
+    takes.started_at AS started_at,
+    takes.icao24 AS icao24,
+    takes.wav_path AS wav_path,
+    takes.audio_mean AS audio_mean,
+    takes.audio_range AS audio_range,
+    derived.manufacturer AS manufacturer,
+    derived.model AS model,
+    derived.submodel AS submodel,
+    derived.icao_type AS icao_type,
+    derived.callsign AS callsign,
+    derived.reg AS reg,
+    derived.lookup_hit AS lookup_hit,
+    reviews.verdict AS verdict,
+    reviews.note AS note,
+    reviews.reviewed_at AS reviewed_at,
+    EXISTS (
+        SELECT 1 FROM aircraft_json_snapshots AS snap
+        WHERE snap.take_id = takes.id
+    ) AS has_snapshot
+FROM takes
+LEFT JOIN derived ON derived.take_id = takes.id
+LEFT JOIN reviews ON reviews.take_id = takes.id
 """
 
 _SAVED_RE = re.compile(r"saved to\s+(\S+)")
@@ -336,3 +370,51 @@ class Catalog:
         with self._lock:
             row = self._conn.execute("SELECT COUNT(*) FROM takes").fetchone()
         return int(row[0])
+
+    def list_review_rows(self, limit: int):
+        with self._lock:
+            rows = self._conn.execute(
+                _REVIEW_ROWS + " ORDER BY takes.id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def review_row(self, take_id: int):
+        with self._lock:
+            row = self._conn.execute(
+                _REVIEW_ROWS + " WHERE takes.id = ?",
+                (int(take_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        return dict(row)
+
+    def replace_review(self, take_id: int, verdict: str, note, reviewed_at: str) -> dict:
+        """Store the current verdict. Does not write sbs_lines or derived."""
+        with self._lock:
+            found = self._conn.execute(
+                "SELECT 1 FROM takes WHERE id=?",
+                (int(take_id),),
+            ).fetchone()
+            if found is None:
+                raise KeyError(take_id)
+            self._conn.execute(
+                """
+                INSERT INTO reviews (take_id, verdict, note, reviewed_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(take_id) DO UPDATE SET
+                    verdict=excluded.verdict,
+                    note=excluded.note,
+                    reviewed_at=excluded.reviewed_at
+                """,
+                (int(take_id), verdict, note, reviewed_at),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                """
+                SELECT take_id, verdict, note, reviewed_at
+                FROM reviews WHERE take_id=?
+                """,
+                (int(take_id),),
+            ).fetchone()
+        return dict(row)
