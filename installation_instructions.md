@@ -10,9 +10,10 @@
 | Radius | 4 km |
 | Altitude | ≤ 10000 ft |
 | Record | 90 s, one at a time |
-| Stream | SBS1 `MSG,3` only |
+| Stream | SBS-1, all MSG types archived; gate is still `MSG,3` |
+| Catalog | `motorid.sqlite` in the cwd (`MOTORID_DB` overrides). WAV stays a file. |
 
-Env: `DUMP1090_HOST`, `DUMP1090_PORT` (default 30003), `MOTORID_RECORD` (`1`/`0`), `MOTORID_AUDIO_DEVICE` (capture index or name substring). A breach prints ICAO, flight, alt, lat/lon, distance. Leave or climb clears the latch. Ctrl+C stops. WAV is mono 32-bit, named `recording_<ICAO>_…_mean_X_range_Y.wav` in the cwd. Sample rate is **32 kHz** when the card supports it natively; otherwise **48 kHz** (or the USB device default). `--icao` on the recorder is alphanumeric, max 10. `--device` selects the capture device; `geofence.py` passes it through from `MOTORID_AUDIO_DEVICE`.
+Env: `DUMP1090_HOST`, `DUMP1090_PORT` (default 30003), `MOTORID_RECORD` (`1`/`0`), `MOTORID_AUDIO_DEVICE` (capture index or name substring), `MOTORID_DB`, `MOTORID_AIRCRAFT_JSON` (default `/run/readsb/aircraft.json`, file only). A breach prints ICAO, flight, alt, lat/lon, distance and opens a take. Every SBS line for that hex (pre-roll plus the rest of the take) is stored raw. Leave or climb clears the latch; lines keep attaching until the take closes. Ctrl+C stops. WAV is mono 32-bit, named `recording_<ICAO>_…_mean_X_range_Y.wav` in the cwd. Sample rate is **32 kHz** when the card supports it natively; otherwise **48 kHz** (or the USB device default). `--icao` on the recorder is alphanumeric, max 10. `--device` selects the capture device; `geofence.py` passes it through from `MOTORID_AUDIO_DEVICE`. Make/model/submodel are derived from `aircraft.json` `t` plus `data/icao_type_designators.json` and never replace the raw lines.
 
 `requirements.txt` is `numpy` and `sounddevice` for the recorder. `geofence.py` is stdlib. Python **3.12 or 3.13**: current numpy 2.5 needs ≥3.12; 3.13 needs numpy ≥2.1. `sounddevice` is ≥3.7.
 
