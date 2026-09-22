@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import os
+import subprocess
 import threading
 import time
 import unittest
@@ -39,6 +41,7 @@ class ParseIcaoTests(unittest.TestCase):
 
     def test_rejects_non_hex_and_wrong_length(self) -> None:
         self.assertIsNone(geofence.parse_icao(""))
+        self.assertIsNone(geofence.parse_icao(None))
         self.assertIsNone(geofence.parse_icao("GHIJKL"))
         self.assertIsNone(geofence.parse_icao("ABC12"))
         self.assertIsNone(geofence.parse_icao("ABC1234"))
@@ -124,6 +127,10 @@ class InVolumeTests(unittest.TestCase):
 
     def test_far_point_is_not_in_volume(self) -> None:
         self.assertFalse(geofence.is_in_volume(0.0, 0.0, 1000))
+
+    def test_haversine_rejects_nonfinite(self) -> None:
+        with self.assertRaises(ValueError):
+            geofence.haversine_distance(float("inf"), 0.0, 0.0, 0.0)
 
 
 class DwellTests(unittest.TestCase):
@@ -441,6 +448,157 @@ class MonitorNetworkTests(unittest.TestCase):
         self.assertEqual(geofence.WAV_RECORDING_SECONDS, 90)
         self.assertGreaterEqual(90, geofence.DURATION_MIN)
         self.assertLessEqual(90, geofence.DURATION_MAX)
+
+    def test_run_audiorecord_refuses_non_hex_icao(self) -> None:
+        with patch("geofence.subprocess.run") as run:
+            geofence._run_audiorecord("../etc")
+        run.assert_not_called()
+
+    def test_run_audiorecord_prints_child_streams(self) -> None:
+        with patch("geofence.subprocess.run") as run:
+            run.return_value = type("R", (), {"returncode": 0, "stdout": "out", "stderr": "err"})()
+            geofence._run_audiorecord("ABC123")
+        run.assert_called_once()
+
+    def test_reconnects_after_oserror_on_open_socket(self) -> None:
+        connects = {"n": 0}
+
+        class ResetSocket:
+            def recv(self, _n: int) -> bytes:
+                raise OSError("connection reset")
+
+            def close(self) -> None:
+                raise OSError("already closed")
+
+        def connect(_host: str, _port: int) -> object:
+            connects["n"] += 1
+            if connects["n"] == 1:
+                return ResetSocket()
+            return FakeSocket([b""])
+
+        def sleep(_s: float) -> None:
+            if connects["n"] >= 2:
+                raise KeyboardInterrupt
+
+        rc = geofence.monitor_network(
+            host="127.0.0.1",
+            port=30003,
+            connect_fn=connect,
+            sleep_fn=sleep,
+            record_audio=False,
+        )
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(connects["n"], 2)
+
+    def test_keyboard_interrupt_during_recv_exits_zero(self) -> None:
+        class InterruptSocket:
+            def recv(self, _n: int) -> bytes:
+                raise KeyboardInterrupt
+
+            def close(self) -> None:
+                return None
+
+        rc = geofence.monitor_network(
+            host="127.0.0.1",
+            port=30003,
+            connect_fn=lambda _h, _p: InterruptSocket(),
+            sleep_fn=lambda _s: None,
+            record_audio=False,
+        )
+        self.assertEqual(rc, 0)
+
+    def test_per_line_exception_does_not_kill_monitor(self) -> None:
+        class BoomDwell(geofence.VolumeDwell):
+            def note(self, icao: str, in_volume: bool) -> bool:
+                raise RuntimeError("dwell boom")
+
+        sock = FakeSocket([(msg3() + "\n").encode("utf-8"), b""])
+
+        def sleep(_s: float) -> None:
+            raise KeyboardInterrupt
+
+        rc = geofence.monitor_network(
+            host="127.0.0.1",
+            port=30003,
+            connect_fn=lambda _h, _p: sock,
+            sleep_fn=sleep,
+            record_audio=False,
+            dwell=BoomDwell(),
+        )
+        self.assertEqual(rc, 0)
+
+
+class TriggerActionTests(unittest.TestCase):
+    def test_skips_audio_when_record_flag_off(self) -> None:
+        started: list[str] = []
+        thread = geofence.trigger_action(
+            "ABC123",
+            "TEST",
+            geofence.FENCE_CENTER_LAT,
+            geofence.FENCE_CENTER_LON,
+            None,
+            record_audio=False,
+            gate=geofence.RecordingGate(),
+            start_recording=lambda icao: started.append(icao),
+        )
+        self.assertIsNone(thread)
+        self.assertEqual(started, [])
+
+    def _assert_gate_released_after(self, start) -> None:
+        gate = geofence.RecordingGate()
+        thread = geofence.trigger_action(
+            "ABC123",
+            "TEST",
+            geofence.FENCE_CENTER_LAT,
+            geofence.FENCE_CENTER_LON,
+            1000,
+            record_audio=True,
+            gate=gate,
+            start_recording=start,
+        )
+        self.assertIsNotNone(thread)
+        assert thread is not None
+        thread.join(timeout=2)
+        self.assertFalse(gate.in_progress())
+
+    def test_timeout_releases_gate(self) -> None:
+        def start(_icao: str) -> None:
+            raise subprocess.TimeoutExpired(cmd="audiorecord", timeout=1)
+
+        self._assert_gate_released_after(start)
+
+    def test_called_process_error_releases_gate(self) -> None:
+        def start(_icao: str) -> None:
+            raise subprocess.CalledProcessError(1, "audiorecord", output="out", stderr="err")
+
+        self._assert_gate_released_after(start)
+
+    def test_missing_recorder_releases_gate(self) -> None:
+        def start(_icao: str) -> None:
+            raise FileNotFoundError("audiorecord_cmd.py")
+
+        self._assert_gate_released_after(start)
+
+    def test_unexpected_error_releases_gate(self) -> None:
+        def start(_icao: str) -> None:
+            raise RuntimeError("boom")
+
+        self._assert_gate_released_after(start)
+
+
+class ConfigHelperTests(unittest.TestCase):
+    def test_default_host_is_sdrpi_on_darwin(self) -> None:
+        with patch.object(geofence.sys, "platform", "darwin"):
+            self.assertEqual(geofence._default_dump1090_host(), "sdrpi")
+        with patch.object(geofence.sys, "platform", "linux"):
+            self.assertEqual(geofence._default_dump1090_host(), "localhost")
+
+    def test_env_flag_reads_truthy_and_falsey(self) -> None:
+        self.assertTrue(geofence._env_flag("MOTORID_MISSING_FLAG_XYZ", True))
+        with patch.dict(os.environ, {"MOTORID_TEST_FLAG": "yes"}):
+            self.assertTrue(geofence._env_flag("MOTORID_TEST_FLAG", False))
+        with patch.dict(os.environ, {"MOTORID_TEST_FLAG": "no"}):
+            self.assertFalse(geofence._env_flag("MOTORID_TEST_FLAG", True))
 
 
 if __name__ == "__main__":

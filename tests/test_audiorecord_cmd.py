@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import audiorecord_cmd
 
@@ -95,6 +96,34 @@ class RecordingPathTests(unittest.TestCase):
             self.assertNotIn("..", os.path.basename(ignored))
             self.assertNotIn("etc", os.path.basename(ignored))
             self.assertTrue(os.path.realpath(ignored).startswith(os.path.realpath(recordings) + os.sep))
+
+    def test_rejects_empty_and_tilde_and_dot_wav(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            recordings = os.path.join(tmp, "recordings")
+            with self.assertRaises(ValueError):
+                audiorecord_cmd.resolve_recording_path("", recordings_dir=recordings)
+            with self.assertRaises(ValueError):
+                audiorecord_cmd.resolve_recording_path("~out.wav", recordings_dir=recordings)
+            with self.assertRaises(ValueError):
+                audiorecord_cmd.resolve_recording_path(".wav", recordings_dir=recordings)
+            with self.assertRaises(ValueError):
+                audiorecord_cmd.resolve_recording_path("..wav", recordings_dir=recordings)
+
+    def test_parse_icao_none_is_unknown(self) -> None:
+        self.assertIsNone(audiorecord_cmd.parse_icao(None))
+
+
+class RecorderFailClosedTests(unittest.TestCase):
+    def test_start_recording_requires_sounddevice(self) -> None:
+        recorder = audiorecord_cmd.ContinuousRecorder(filename="recording.wav", icao="ABC123")
+        with patch.object(audiorecord_cmd, "sd", None):
+            with patch.object(audiorecord_cmd, "np", None):
+                with self.assertRaises(RuntimeError):
+                    recorder.start_recording()
+                recorder._record()
+                recorder._save_audio()
+                self.assertEqual(recorder._process_chunk([0.0]), [0.0])
+        recorder.stop_recording()
 
 
 class CliRejectTests(unittest.TestCase):
