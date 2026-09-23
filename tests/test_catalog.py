@@ -44,7 +44,16 @@ class CatalogSchemaTests(unittest.TestCase):
         self.catalog.migrate()
         self.assertEqual(
             self.catalog.table_names(),
-            ["aircraft_json_snapshots", "derived", "sbs_lines", "takes"],
+            ["aircraft_json_snapshots", "derived", "reviews", "sbs_lines", "takes"],
+        )
+        self.assertEqual(
+            self.catalog.column_types("reviews"),
+            [
+                ("take_id", "INTEGER"),
+                ("verdict", "TEXT"),
+                ("note", "TEXT"),
+                ("reviewed_at", "TEXT"),
+            ],
         )
 
     def test_journal_mode_is_wal(self):
