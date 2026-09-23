@@ -6,20 +6,33 @@ import time
 from datetime import datetime
 import argparse
 
+CHUNK_SECONDS = 1.0
+
+
 class ContinuousRecorder:
-    def __init__(self, filename="recording.wav", duration=5, fs=32000, channels=1, icao=None):
+    def __init__(
+        self,
+        filename="recording.wav",
+        duration=5,
+        fs=32000,
+        channels=1,
+        icao=None,
+        chunk_seconds=CHUNK_SECONDS,
+    ):
         """
         Initialize the ContinuousRecorder
         
         Args:
             filename (str): Output filename for the recording
-            duration (int): Duration to record in seconds for each chunk
+            duration (int): Total seconds to record before the safety cap
             fs (int): Sampling frequency in Hz
             channels (int): Number of audio channels
             icao (str): ICAO 4-character code for the recording
+            chunk_seconds (float): Length of each capture. Short chunks let SIGINT save within about a second.
         """
         self.filename = str(filename)
         self.duration = duration
+        self.chunk_seconds = chunk_seconds
         self.fs = fs
         self.channels = channels
         self.icao = icao
@@ -28,6 +41,7 @@ class ContinuousRecorder:
         self.thread = None
         self.stop_event = threading.Event()
         self.start_time = None
+        self._finalized = False
         
     def start_recording(self):
         """
@@ -47,6 +61,9 @@ class ContinuousRecorder:
         Stop recording and save the audio to file
         This method stops the recording thread and saves the combined audio
         """
+        if self._finalized:
+            return
+        self._finalized = True
         self.recording = False
         self.stop_event.set()
         if self.thread:
@@ -59,11 +76,20 @@ class ContinuousRecorder:
         Internal method to record audio chunks
         This method records audio in chunks and stores them in memory
         """
+        recorded = 0.0
         while self.recording and not self.stop_event.is_set():
-            # Record a chunk of audio
-            chunk = sd.rec(int(self.duration * self.fs), samplerate=self.fs, channels=self.channels)
-            sd.wait()  # Wait for recording to complete
+            remaining = self.duration - recorded
+            if remaining <= 0:
+                break
+            this = min(self.chunk_seconds, remaining)
+            frames = int(round(this * self.fs))
+            if frames <= 0:
+                break
+            # Short chunks so a stop can finish the current capture and save.
+            chunk = sd.rec(frames, samplerate=self.fs, channels=self.channels)
+            sd.wait()
             self.audio_data.append(chunk)
+            recorded += frames / self.fs
             
     def _process_chunk(self, chunk):
         """
@@ -160,15 +186,15 @@ def main():
     
     # Start recording
     recorder.start_recording()
-    
+
     try:
-        # Wait for the specified duration
-        time.sleep(args.duration)
+        deadline = time.monotonic() + args.duration
+        while time.monotonic() < deadline:
+            time.sleep(min(0.25, deadline - time.monotonic()))
         print(f"\nStopping recording after {args.duration} seconds...")
-        recorder.stop_recording()
     except KeyboardInterrupt:
         print("\nStopping recording...")
-        recorder.stop_recording()
+    recorder.stop_recording()
 
 if __name__ == "__main__":
     """
