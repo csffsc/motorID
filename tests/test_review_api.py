@@ -108,7 +108,17 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(row["submodel"], "737-800")
         self.assertEqual(row["icao_type"], "B738")
         self.assertIsNone(row["verdict"])
-        self.assertNotIn("callsign", row)
+        self.assertEqual(row["callsign"], "UAL123")
+        self.assertEqual(row["reg"], "N12345")
+        self.assertIs(row["lookup_hit"], True)
+        self.assertIs(row["has_snapshot"], True)
+        self.assertIsNone(row["note"])
+        self.assertAlmostEqual(row["audio_duration_s"], 90)
+        self.assertEqual(json.loads(body)["total"], 2)
+        older_row = listed[1]
+        self.assertIsNone(older_row["callsign"])
+        self.assertIsNone(older_row["lookup_hit"])
+        self.assertIs(older_row["has_snapshot"], False)
 
         status, body, _ = self.request("GET", "/takes?limit=1")
         self.assertEqual([item["id"] for item in json.loads(body)["takes"]], [take_id])

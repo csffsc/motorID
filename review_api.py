@@ -53,18 +53,30 @@ def resolve_wav(catalog_dir: str, wav_path) -> str:
     return candidate
 
 
+def _flag(value):
+    if value is None:
+        return None
+    return bool(value)
+
+
 def _summary(row: dict) -> dict:
     return {
         "id": row["id"],
         "started_at": row["started_at"],
         "icao24": row["icao24"],
         "wav_path": row["wav_path"],
+        "audio_duration_s": row["audio_duration_s"],
         "audio_mean": row["audio_mean"],
         "audio_range": row["audio_range"],
         "manufacturer": row["manufacturer"],
         "model": row["model"],
         "submodel": row["submodel"],
         "icao_type": row["icao_type"],
+        "callsign": row["callsign"],
+        "reg": row["reg"],
+        "lookup_hit": _flag(row["lookup_hit"]),
+        "has_snapshot": bool(row["has_snapshot"]),
+        "note": row["note"],
         "verdict": row["verdict"],
     }
 
@@ -73,7 +85,7 @@ def _detail(row: dict) -> dict:
     body = _summary(row)
     body["callsign"] = row["callsign"]
     body["reg"] = row["reg"]
-    body["lookup_hit"] = bool(row["lookup_hit"])
+    body["lookup_hit"] = _flag(row["lookup_hit"])
     body["has_snapshot"] = bool(row["has_snapshot"])
     body["note"] = row["note"]
     body["reviewed_at"] = row["reviewed_at"]
@@ -167,7 +179,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "limit must be a positive integer"})
             return
         rows = self.catalog.list_review_rows(limit)
-        self._json(200, {"takes": [_summary(row) for row in rows]})
+        self._json(200, {"takes": [_summary(row) for row in rows], "total": self.catalog.take_count()})
 
     def _detail_route(self, take_id: int) -> None:
         row = self.catalog.review_row(take_id)
