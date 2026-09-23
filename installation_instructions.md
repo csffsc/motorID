@@ -115,6 +115,32 @@ The page lists takes, draws each ADS-B position and the path between them, and p
 
 `MOTORID_NASR` is a directory you download from the FAA 28-day NASR subscription. It needs `AWY_BASE.csv`, `AWY_SEG_ALT.csv`, `FIX_BASE.csv`, and `NAV_BASE.csv` in that directory. The console then draws low airways that cross the selected take. Jet and Q routes are a second toggle. The subscription is not part of this repo. A resolved cache, `nasr-airways.sqlite`, is written beside those CSVs.
 
+## systemd user services
+
+On the Pi, two user units for `sdr` keep the long-running programs up. `motorid-geofence.service` runs `geofence.py`. `motorid-review-api.service` runs `review_api.py`. `faa_registry build` stays a command, and so does `stc_records`. There is no separate adsbdb service.
+
+Working directory is `~/Code/motorID`. The interpreter is `.venv/bin/python`. The geofence unit sets `MOTORID_AUDIO_DEVICE=USB` and does not set `MOTORID_RECORD`. Create the venv in that checkout before enabling the units. The review API keeps its default bind, `127.0.0.1:8765`. From a Mac, use the SSH forward in the visual console section.
+
+A dropped SBS connection or a connect error makes `geofence.py` exit non-zero, and `Restart=on-failure` starts it again. `systemctl --user stop` sends SIGTERM, which exits 0 after the catalog closes.
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/user/motorid-geofence.service deploy/user/motorid-review-api.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+sudo loginctl enable-linger sdr
+systemctl --user enable --now motorid-geofence.service motorid-review-api.service
+```
+
+Linger keeps the user manager running after logout, so the units survive logout and start at boot. `systemctl --user` is the on/off switch.
+
+```bash
+systemctl --user status motorid-geofence.service motorid-review-api.service
+systemctl --user stop motorid-geofence.service motorid-review-api.service
+systemctl --user start motorid-geofence.service motorid-review-api.service
+```
+
+After a git pull that changes a unit, copy the files again and run `systemctl --user daemon-reload`, then restart the unit. Logs: `journalctl --user -u motorid-geofence.service -f`.
+
 ## FAA registry
 
 The nightly FAA file is a comma-delimited zip, not an API. Download it from the [releasable aircraft download page](https://www.faa.gov/licenses_certificates/aircraft_certification/aircraft_registry/releasable_aircraft_download): <!-- pragma: allowlist secret -->
