@@ -285,19 +285,14 @@ class DerivedJoinTests(unittest.TestCase):
         with (
             patch.object(
                 self.catalog,
-                "_adsbdb_cached",
+                "adsbdb_cached",
                 side_effect=AssertionError("cached adsbdb identity consulted"),
             ) as cached,
-            patch.object(
-                self.catalog,
-                "adsbdb_fetch",
-                side_effect=AssertionError("network adsbdb identity consulted"),
-            ) as fetch,
+            patch("urllib.request.urlopen", side_effect=AssertionError("network")),
         ):
             row = self.catalog.refresh_derived(take_id, TYPE_TABLE)
         lookup.assert_not_called()
         cached.assert_not_called()
-        fetch.assert_not_called()
         self.assertEqual(row["addr_non_icao"], 1)
         self.assertFalse(row["registry_hit"])
         self.assertIsNone(row["engine_model"])
@@ -400,7 +395,6 @@ class AdsbdbTests(unittest.TestCase):
         os.environ.pop("MOTORID_ADSBDB", None)
         self._dir = tempfile.TemporaryDirectory()
         self.catalog = Catalog(os.path.join(self._dir.name, "motorid.sqlite"))
-        self.calls = []
 
     def tearDown(self):
         self.catalog.close()
@@ -409,12 +403,6 @@ class AdsbdbTests(unittest.TestCase):
             os.environ.pop("MOTORID_ADSBDB", None)
         else:
             os.environ["MOTORID_ADSBDB"] = self._old_adsb
-
-    def _fetch(self, outcome):
-        def fake(hex_code):
-            self.calls.append(hex_code)
-            return outcome
-        self.catalog.adsbdb_fetch = fake
 
     def _empty_take(self, icao24="deadbe", snapshot=None):
         take_id = self.catalog.open_take(icao24, "t", 4.0, 10000)
@@ -442,21 +430,19 @@ class AdsbdbTests(unittest.TestCase):
         self.assertFalse(enabled({}))
         self.assertFalse(enabled({"MOTORID_ADSBDB": "0"}))
         self.assertTrue(enabled({"MOTORID_ADSBDB": "1"}))
-        self._fetch({"hit": True, "aircraft": {"registration": "N323EZ", "type": "A321 211SL"}})
         take_id, _raw = self._empty_take()
         with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
             row = self.catalog.refresh_derived(take_id, TYPE_TABLE)
-        self.assertEqual(self.calls, [])
         self.assertIsNone(row["reg"])
         self.assertIsNone(row["model"])
 
-    def test_200_fills_reg_and_ignores_flightroute(self):
+    def test_cached_200_fills_reg_and_ignores_flightroute(self):
         os.environ["MOTORID_ADSBDB"] = "1"
         body = json.dumps(_ADSB_BODY).encode("utf-8")
-        self._fetch(classify_response(200, body))
         parsed = classify_response(200, body)
         self.assertNotIn("flightroute", parsed["aircraft"])
         self.assertNotIn("KBOS", json.dumps(parsed))
+        self.catalog.store_adsbdb_result("DEADBE", parsed)
         take_id, raw = self._empty_take(
             snapshot={"hex": "deadbe", "t": "B738"},
         )
@@ -464,7 +450,6 @@ class AdsbdbTests(unittest.TestCase):
         with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
             row = self.catalog.refresh_derived(take_id, TYPE_TABLE)
             self.catalog.refresh_derived(take_id, TYPE_TABLE)
-        self.assertEqual(self.calls, ["deadbe"])
         self.assertEqual([line["raw"] for line in self.catalog.sbs_lines(take_id)], before)
         self.assertEqual(before, [raw])
         self.assertEqual(row["reg"], "N323EZ")
@@ -488,7 +473,10 @@ class AdsbdbTests(unittest.TestCase):
 
     def test_empty_fields_may_fill_from_aircraft_not_from_type(self):
         os.environ["MOTORID_ADSBDB"] = "1"
-        self._fetch(classify_response(200, json.dumps(_ADSB_BODY).encode("utf-8")))
+        self.catalog.store_adsbdb_result(
+            "deadbe",
+            classify_response(200, json.dumps(_ADSB_BODY).encode("utf-8")),
+        )
         take_id, _raw = self._empty_take()
         with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
             row = self.catalog.refresh_derived(take_id, {})
@@ -498,16 +486,18 @@ class AdsbdbTests(unittest.TestCase):
         self.assertIsNone(row["model"])
         self.assertEqual(row["callsign"], "UAL123")
 
-    def test_404_leaves_reg_empty_and_caches_the_miss(self):
+    def test_cached_404_leaves_reg_empty(self):
         os.environ["MOTORID_ADSBDB"] = "1"
-        self._fetch(classify_response(404, b'{"response":"unknown aircraft"}'))
+        self.catalog.store_adsbdb_result(
+            "deadbe",
+            classify_response(404, b'{"response":"unknown aircraft"}'),
+        )
         take_id, _raw = self._empty_take()
         with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
             first = self.catalog.refresh_derived(take_id, TYPE_TABLE)
             second = self.catalog.refresh_derived(take_id, TYPE_TABLE)
         self.assertIsNone(first["reg"])
         self.assertIsNone(second["reg"])
-        self.assertEqual(self.calls, ["deadbe"])
         self.assertIsNone(first["model"])
 
     def test_fetch_opener_gets_the_aircraft_url_only(self):
@@ -537,14 +527,17 @@ class AdsbdbTests(unittest.TestCase):
         self.assertEqual(row["icao_type"], "B738")
         self.assertEqual(row["callsign"], "UAL123")
 
-    def test_faa_hit_does_not_call_adsbdb(self):
+    def test_faa_hit_keeps_identity_and_applies_cached_suffix(self):
         os.environ["MOTORID_ADSBDB"] = "1"
         zip_path = os.path.join(self._dir.name, "ReleasableAircraft.zip")
         db_path = os.path.join(self._dir.name, "faa_registry.sqlite")
         _write_zip(zip_path)
         build(zip_path, db_path)
         self.catalog.faa_db_path = db_path
-        self._fetch(classify_response(200, json.dumps(_ADSB_BODY).encode("utf-8")))
+        self.catalog.store_adsbdb_result(
+            "a46310",
+            classify_response(200, json.dumps(_ADSB_BODY).encode("utf-8")),
+        )
         take_id = self.catalog.open_take("a46310", "t", 4.0, 10000)
         self.catalog.insert_sbs_lines(
             take_id,
@@ -558,9 +551,9 @@ class AdsbdbTests(unittest.TestCase):
         self.catalog.insert_snapshot(take_id, {"hex": "a46310", "t": "A321"}, "t")
         with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
             row = self.catalog.refresh_derived(take_id, TYPE_TABLE)
-        self.assertEqual(self.calls, [])
         self.assertEqual(row["model"], "A321-211")
         self.assertEqual(row["reg"], "N382DN")
+        self.assertEqual(row["enthusiast_type"], "SL")
         self.assertNotEqual(row["model"], "A321 211SL")
 
 

@@ -10,7 +10,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Optional
 
-from adsbdb import apply_aircraft, enabled as adsbdb_enabled, enthusiast_suffix, fetch_aircraft
+from adsbdb import apply_aircraft, enabled as adsbdb_enabled, enthusiast_suffix
 from derive import address_is_non_icao, build_derived
 from faa_registry import lookup as lookup_faa
 
@@ -88,6 +88,14 @@ CREATE TABLE IF NOT EXISTS adsbdb_cache (
     fetched_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS adsbdb_jobs (
+    hex TEXT PRIMARY KEY,
+    requested_at TEXT NOT NULL,
+    next_attempt_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
+);
+
 CREATE TABLE IF NOT EXISTS reviews (
     take_id INTEGER PRIMARY KEY REFERENCES takes(id),
     verdict TEXT NOT NULL,
@@ -138,6 +146,15 @@ LEFT JOIN reviews ON reviews.take_id = takes.id
 _SAVED_RE = re.compile(r"saved to\s+(\S+)")
 _MEAN_RE = re.compile(r"_mean_([+-]?\d+(?:\.\d+)?)_range_([+-]?\d+(?:\.\d+)?)")
 _FS_RE = re.compile(r"at\s+(\d+)\s+Hz")
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _normalize_hex(hex_code: str) -> str:
+    return str(hex_code or "").strip().lower()
+
 
 # CREATE TABLE IF NOT EXISTS will not add these to a database that already
 # has derived. migrate() ALTERs when a name is missing.
@@ -208,7 +225,6 @@ class Catalog:
     def __init__(self, path: str, faa_db_path: str | None = None):
         self.path = path
         self.faa_db_path = faa_db_path
-        self.adsbdb_fetch = None
         parent = os.path.dirname(os.path.abspath(path))
         if parent:
             os.makedirs(parent, exist_ok=True)
@@ -440,16 +456,161 @@ class Catalog:
         item["payload"] = json.loads(item.pop("payload_json"))
         return item
 
+    def enqueue_adsbdb_for_take(
+        self,
+        take_id: int,
+        requested_at: str | None = None,
+    ) -> bool:
+        timestamp = _utc_now() if requested_at is None else requested_at
+        with self._lock:
+            cursor = self._conn.execute(
+                """
+                INSERT INTO adsbdb_jobs (
+                    hex, requested_at, next_attempt_at, attempts, last_error
+                )
+                SELECT lower(trim(takes.icao24)), ?, ?, 0, NULL
+                FROM takes
+                JOIN derived ON derived.take_id = takes.id
+                WHERE takes.id = ?
+                  AND derived.addr_non_icao = 0
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM adsbdb_cache
+                      WHERE adsbdb_cache.hex = lower(trim(takes.icao24))
+                  )
+                ON CONFLICT(hex) DO NOTHING
+                """,
+                (timestamp, timestamp, int(take_id)),
+            )
+            self._conn.commit()
+        return cursor.rowcount == 1
+
+    def enqueue_missing_adsbdb(self, requested_at: str | None = None) -> int:
+        timestamp = _utc_now() if requested_at is None else requested_at
+        with self._lock:
+            cursor = self._conn.execute(
+                """
+                INSERT INTO adsbdb_jobs (
+                    hex, requested_at, next_attempt_at, attempts, last_error
+                )
+                SELECT DISTINCT lower(trim(takes.icao24)), ?, ?, 0, NULL
+                FROM takes
+                JOIN derived ON derived.take_id = takes.id
+                WHERE derived.addr_non_icao = 0
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM adsbdb_cache
+                      WHERE adsbdb_cache.hex = lower(trim(takes.icao24))
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM adsbdb_jobs
+                      WHERE adsbdb_jobs.hex = lower(trim(takes.icao24))
+                  )
+                ON CONFLICT(hex) DO NOTHING
+                """,
+                (timestamp, timestamp),
+            )
+            self._conn.commit()
+        return int(cursor.rowcount)
+
+    def next_adsbdb_job(self, now: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT hex, requested_at, next_attempt_at, attempts, last_error
+                FROM adsbdb_jobs
+                WHERE next_attempt_at <= ?
+                ORDER BY next_attempt_at, requested_at, hex
+                LIMIT 1
+                """,
+                (now,),
+            ).fetchone()
+        return None if row is None else dict(row)
+
+    def defer_adsbdb_job(
+        self,
+        hex_code: str,
+        attempts: int,
+        next_attempt_at: str,
+        error: str,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE adsbdb_jobs
+                SET attempts = ?, next_attempt_at = ?, last_error = ?
+                WHERE hex = ?
+                """,
+                (
+                    int(attempts),
+                    next_attempt_at,
+                    error,
+                    _normalize_hex(hex_code),
+                ),
+            )
+            self._conn.commit()
+
+    def delete_adsbdb_job(self, hex_code: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM adsbdb_jobs WHERE hex = ?",
+                (_normalize_hex(hex_code),),
+            )
+            self._conn.commit()
+
+    def take_ids_for_hex(self, hex_code: str) -> list[int]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT takes.id
+                FROM takes
+                JOIN derived ON derived.take_id = takes.id
+                WHERE lower(trim(takes.icao24)) = ?
+                  AND derived.addr_non_icao = 0
+                ORDER BY takes.id
+                """,
+                (_normalize_hex(hex_code),),
+            ).fetchall()
+        return [int(row["id"]) for row in rows]
+
+    def has_real_icao_take(self, hex_code: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT 1
+                FROM takes
+                JOIN derived ON derived.take_id = takes.id
+                WHERE lower(trim(takes.icao24)) = ?
+                  AND derived.addr_non_icao = 0
+                LIMIT 1
+                """,
+                (_normalize_hex(hex_code),),
+            ).fetchone()
+        return row is not None
+
+    def non_icao_take_ids(self) -> list[int]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT take_id
+                FROM derived
+                WHERE addr_non_icao = 1
+                ORDER BY take_id
+                """
+            ).fetchall()
+        return [int(row["take_id"]) for row in rows]
+
     def recompute_derived(self, take_id: int, type_table: dict) -> dict:
         """Pure join of the rows already stored. Does not write."""
-        return self._compose_derived(take_id, type_table, allow_network=False)
+        return self._compose_derived(take_id, type_table)
 
     def refresh_derived(self, take_id: int, type_table: dict) -> dict:
-        row = self._compose_derived(take_id, type_table, allow_network=True)
+        row = self._compose_derived(take_id, type_table)
         self.upsert_derived(take_id, row)
         return row
 
-    def _compose_derived(self, take_id: int, type_table: dict, allow_network: bool) -> dict:
+    def _compose_derived(self, take_id: int, type_table: dict) -> dict:
         take = self.take(take_id)
         lines = self.sbs_lines(take_id)
         snap = self.snapshot(take_id)
@@ -459,50 +620,37 @@ class Catalog:
             registry = lookup_faa(self.faa_db_path, take["icao24"])
         faa_model = None if registry is None else registry.get("model")
         row = build_derived(take["icao24"], lines, snap, type_table, registry)
-        if not non_icao:
-            self._apply_adsbdb(take["icao24"], row, allow_network, faa_model)
+        self._apply_cached_adsbdb(take["icao24"], row, faa_model)
         row["addr_non_icao"] = 1 if row.get("addr_non_icao") else 0
         row["lookup_hit"] = 1 if row.get("lookup_hit") else 0
         row["registry_hit"] = 1 if row.get("registry_hit") else 0
         return row
 
-    def _apply_adsbdb(self, icao24: str, row: dict, allow_network: bool, faa_model) -> None:
-        if not adsbdb_enabled():
+    def _apply_cached_adsbdb(self, icao24: str, row: dict, faa_model) -> None:
+        if not adsbdb_enabled() or row.get("addr_non_icao"):
             return
-        hex_code = str(icao24).strip().lower()
-        if not hex_code:
-            return
-        needs_identity = not row.get("registry_hit") and not row.get("reg")
-        cached = self._adsbdb_cached(hex_code)
-        if cached is None and needs_identity:
-            if not allow_network:
-                return
-            fetch = self.adsbdb_fetch if self.adsbdb_fetch is not None else fetch_aircraft
-            outcome = fetch(hex_code)
-            if not isinstance(outcome, dict):
-                outcome = {"hit": False, "aircraft": None}
-            self._adsbdb_store(hex_code, outcome)
-            cached = outcome
+        cached = self.adsbdb_cached(icao24)
         if not isinstance(cached, dict):
             return
         aircraft = cached.get("aircraft") if cached.get("hit") else None
+        needs_identity = not row.get("registry_hit") and not row.get("reg")
         if needs_identity and isinstance(aircraft, dict):
             apply_aircraft(row, aircraft)
         if isinstance(aircraft, dict):
             row["enthusiast_type"] = enthusiast_suffix(faa_model, aircraft.get("type"))
 
-    def _adsbdb_cached(self, hex_code: str):
+    def adsbdb_cached(self, hex_code: str) -> dict | None:
         with self._lock:
             found = self._conn.execute(
                 "SELECT hit, aircraft_json FROM adsbdb_cache WHERE hex = ?",
-                (hex_code,),
+                (_normalize_hex(hex_code),),
             ).fetchone()
         if found is None:
             return None
         aircraft = None if found["aircraft_json"] is None else json.loads(found["aircraft_json"])
         return {"hit": bool(found["hit"]), "aircraft": aircraft}
 
-    def _adsbdb_store(self, hex_code: str, outcome: dict) -> None:
+    def store_adsbdb_result(self, hex_code: str, outcome: dict) -> None:
         aircraft = outcome.get("aircraft") if outcome.get("hit") else None
         payload = None if aircraft is None else json.dumps(aircraft, sort_keys=True)
         with self._lock:
@@ -516,10 +664,10 @@ class Catalog:
                     fetched_at=excluded.fetched_at
                 """,
                 (
-                    hex_code,
+                    _normalize_hex(hex_code),
                     1 if outcome.get("hit") else 0,
                     payload,
-                    datetime.now(timezone.utc).isoformat(),
+                    _utc_now(),
                 ),
             )
             self._conn.commit()

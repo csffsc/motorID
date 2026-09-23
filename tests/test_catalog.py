@@ -46,6 +46,7 @@ class CatalogSchemaTests(unittest.TestCase):
             self.catalog.table_names(),
             [
                 "adsbdb_cache",
+                "adsbdb_jobs",
                 "aircraft_json_snapshots",
                 "airframe_stcs",
                 "derived",

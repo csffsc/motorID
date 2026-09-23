@@ -15,9 +15,8 @@ import urllib.request
 import zipfile
 from io import StringIO
 from unittest.mock import patch
-from urllib.error import URLError
 
-from adsbdb import enthusiast_suffix, fetch_aircraft
+from adsbdb import enthusiast_suffix
 from catalog import Catalog
 from faa_registry import build
 from review_api import make_server
@@ -364,17 +363,13 @@ class SuffixAndRouteTests(unittest.TestCase):
         self.assertEqual(enthusiast_suffix("A321-211", "A321 211SL"), "SL")
         os.environ["MOTORID_ADSBDB"] = "1"
 
-        def explode(hex_code):
-            raise AssertionError("network")
-
-        self.catalog.adsbdb_fetch = explode
         take_id, raw = self._take()
         before = _raw_bytes(self.catalog.path, take_id)
         with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
             first = self.catalog.refresh_derived(take_id, TYPE_TABLE)
         self.assertEqual(first["model"], "A321-211")
         self.assertIsNone(first["enthusiast_type"])
-        self.catalog._adsbdb_store(
+        self.catalog.store_adsbdb_result(
             "a46310",
             {"hit": True, "aircraft": {"type": "A321 211SL"}},
         )
@@ -389,53 +384,6 @@ class SuffixAndRouteTests(unittest.TestCase):
         stored = self.catalog.derived(take_id)
         stored.pop("take_id")
         self.assertEqual(stored, self.catalog.recompute_derived(take_id, TYPE_TABLE))
-
-    def test_transport_failure_is_cached(self):
-        os.environ["MOTORID_ADSBDB"] = "1"
-        self.catalog.faa_db_path = None
-        calls = []
-
-        def opener(request, timeout=None):
-            calls.append((request.full_url, timeout))
-            raise URLError("down")
-
-        def fetch(hex_code):
-            return fetch_aircraft(hex_code, opener=opener)
-
-        self.catalog.adsbdb_fetch = fetch
-        take_id = self.catalog.open_take("deadbe", "t", 4.0, 10000)
-        raw = msg1(icao="DEADBE", callsign="UAL123")
-        self.catalog.insert_sbs_lines(
-            take_id,
-            [{
-                "recv_at": "t",
-                "raw": raw,
-                "msg_type": "1",
-                "parsed": {"msg_type": "1", "callsign": "UAL123", "icao24": "deadbe"},
-            }],
-        )
-        before = _raw_bytes(self.catalog.path, take_id)
-        with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
-            first = self.catalog.refresh_derived(take_id, TYPE_TABLE)
-            second = self.catalog.refresh_derived(take_id, TYPE_TABLE)
-        self.assertEqual(calls, [("https://api.adsbdb.com/v0/aircraft/deadbe", 3.0)])
-        self.assertNotIn("?", calls[0][0])
-        self.assertNotIn("callsign", calls[0][0])
-        self.assertEqual(_raw_bytes(self.catalog.path, take_id), before)
-        self.assertIsNone(first["reg"])
-        self.assertIsNone(first["enthusiast_type"])
-        self.assertIsNone(second["model"])
-        conn = sqlite3.connect(self.catalog.path)
-        try:
-            cached = conn.execute(
-                "SELECT hit, aircraft_json, fetched_at FROM adsbdb_cache WHERE hex = ?",
-                ("deadbe",),
-            ).fetchone()
-        finally:
-            conn.close()
-        self.assertEqual(cached[0], 0)
-        self.assertIsNone(cached[1])
-        self.assertTrue(cached[2])
 
     def test_detail_route_returns_stcs_and_suffix(self):
         take_id, _raw = self._take()
