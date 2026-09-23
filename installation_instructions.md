@@ -12,7 +12,9 @@
 | Record | 90 s, one at a time |
 | Stream | SBS1 `MSG,3` only |
 
-Env: `DUMP1090_HOST`, `DUMP1090_PORT` (default 30003), `MOTORID_RECORD` (`1`/`0`). A breach prints ICAO, flight, alt, lat/lon, distance. Leave or climb clears the latch. Ctrl+C stops. WAV is 32 kHz mono 32-bit, named `recording_<ICAO>_…_mean_X_range_Y.wav` in the cwd. `--icao` on the recorder is alphanumeric, max 10.
+Env: `DUMP1090_HOST`, `DUMP1090_PORT` (default 30003), `MOTORID_RECORD` (`1`/`0`), `MOTORID_RECORD_DIR` (optional directory override). A breach prints ICAO, flight, alt, lat/lon, distance. Leave or climb clears the latch. Ctrl+C stops. WAV is 32 kHz mono 32-bit, named `recording_<ICAO>_…_mean_X_range_Y.wav`. `--icao` on the recorder is alphanumeric, max 10.
+
+WAVs go on the 256 GB SATA SSD when that disk is mounted as **mntb**: `/mnt/b`, `/mntb`, a mount whose last path component is `mntb`, or a filesystem labeled `mntb`. The directory is `<mount>/motorid/recordings`. `MOTORID_RECORD_DIR` overrides that. If mntb is not mounted, files go to `recordings/` next to the scripts and the startup line says `mntb unavailable`. An explicit `--filename` that already includes a directory is left unchanged.
 
 `requirements.txt` is `numpy` and `sounddevice` for the recorder. `geofence.py` is stdlib. Python **3.12 or 3.13**: current numpy 2.5 needs ≥3.12; 3.13 needs numpy ≥2.1. `sounddevice` is ≥3.7.
 
@@ -31,11 +33,14 @@ python3.13 -m venv .venv
 sdrpi’s `/usr/bin/python3` is 3.13.5; `python3` works if that is what `python3 --version` shows.
 
 ```bash
+findmnt /mnt/b /mntb
 ss -lntp | grep 30003
 .venv/bin/python -c "import sounddevice as sd; print(sd.query_devices())"
 .venv/bin/python audiorecord_cmd.py --duration 5 --filename recording.wav
 .venv/bin/python geofence.py
 ```
+
+`geofence.py` prints `Recordings: … (mntb SATA SSD)` when the SSD is the write target. `findmnt` with no output means mntb is not mounted.
 
 Need an input with `max_input_channels > 0`. Electret goes into a USB ADC with plug-in power (Pi 3.5 mm is out only). Stick + sound card: use a solid 5.1 V / 3 A USB-C supply.
 

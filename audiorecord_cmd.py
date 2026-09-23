@@ -1,10 +1,13 @@
-import sounddevice as sd
-import wave
-import numpy as np
+import argparse
 import threading
 import time
+import wave
 from datetime import datetime
-import argparse
+
+import numpy as np
+import sounddevice as sd
+
+import record_paths
 
 class ContinuousRecorder:
     def __init__(self, filename="recording.wav", duration=5, fs=32000, channels=1, icao=None):
@@ -155,8 +158,12 @@ def main():
         elif not args.icao.isalnum() or len(args.icao) > 10:
             raise ValueError("ICAO code must be alphanumeric and no more than 10 characters")
     
+    record_dir, record_source = record_paths.resolve_record_dir()
+    filename = record_paths.place_wav(args.filename, record_dir)
+    print(record_paths.format_record_dir(record_dir, record_source))
+
     # Create recorder instance
-    recorder = ContinuousRecorder(filename=args.filename, duration=args.duration, icao=args.icao)
+    recorder = ContinuousRecorder(filename=filename, duration=args.duration, icao=args.icao)
     
     # Start recording
     recorder.start_recording()
