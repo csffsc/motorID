@@ -13,7 +13,7 @@
 | Stream | SBS-1, all MSG types archived; gate is still `MSG,3` |
 | Catalog | `motorid.sqlite` in the cwd (`MOTORID_DB` overrides). WAV stays a file. |
 
-Env: `DUMP1090_HOST`, `DUMP1090_PORT` (default 30003), `MOTORID_RECORD` (`1`/`0`), `MOTORID_AUDIO_DEVICE` (capture index or name substring), `MOTORID_DB`, `MOTORID_AIRCRAFT_JSON` (default `/run/readsb/aircraft.json`, file only), `MOTORID_JOIN_DB` (optional extra SQLite, path-separator list), `MOTORID_NASR` (optional directory of NASR CSV files). A breach prints ICAO, flight, alt, lat/lon, distance and opens a take. Every SBS line for that hex (pre-roll plus the rest of the take) is stored raw. Leave or climb clears the latch; lines keep attaching until the take closes. Ctrl+C stops. WAV is mono 32-bit, named `recording_<ICAO>_…_mean_X_range_Y.wav` in the cwd. Sample rate is **32 kHz** when the card supports it natively; otherwise **48 kHz** (or the USB device default). `--icao` on the recorder is alphanumeric, max 10. `--device` selects the capture device; `geofence.py` passes it through from `MOTORID_AUDIO_DEVICE`. Make/model/submodel are derived from `aircraft.json` `t` plus `data/icao_type_designators.json` and never replace the raw lines.
+Env: `DUMP1090_HOST`, `DUMP1090_PORT` (default 30003), `MOTORID_RECORD` (`1`/`0`), `MOTORID_AUDIO_DEVICE` (capture index or name substring), `MOTORID_DB`, `MOTORID_FAA_DB` (optional FAA sqlite; missing file does not stop recording), `MOTORID_STC_DB` (optional STC title index; a missing file leaves titles blank), `MOTORID_ADSBDB` (default off), `MOTORID_AIRCRAFT_JSON` (default `/run/readsb/aircraft.json`, file only), `MOTORID_JOIN_DB` (optional extra SQLite, path-separator list), `MOTORID_NASR` (optional directory of NASR CSV files). A breach prints ICAO, flight, alt, lat/lon, distance and opens a take. Every SBS line for that hex (pre-roll plus the rest of the take) is stored raw. Leave or climb clears the latch; lines keep attaching until the take closes. Ctrl+C stops. WAV is mono 32-bit, named `recording_<ICAO>_…_mean_X_range_Y.wav` in the cwd. Sample rate is **32 kHz** when the card supports it natively; otherwise **48 kHz** (or the USB device default). `--icao` on the recorder is alphanumeric, max 10. `--device` selects the capture device; `geofence.py` passes it through from `MOTORID_AUDIO_DEVICE`. Make/model/submodel are derived from `aircraft.json` `t` plus `data/icao_type_designators.json` and never replace the raw lines.
 
 `requirements.txt` is `numpy` and `sounddevice` for the recorder. `geofence.py` is stdlib. Python **3.12 or 3.13**: current numpy 2.5 needs ≥3.12; 3.13 needs numpy ≥2.1. `sounddevice` is ≥3.7.
 
@@ -112,6 +112,47 @@ The page lists takes, draws each ADS-B position and the path between them, and p
 `MOTORID_JOIN_DB` adds layers. A table needs `lat`, `lon`, and `take_id` or `icao24`. `recv_at`, `seq`, or `id` makes it a path. `label`, `alt`, and `note` show on hover.
 
 `MOTORID_NASR` is a directory you download from the FAA 28-day NASR subscription. It needs `AWY_BASE.csv`, `AWY_SEG_ALT.csv`, `FIX_BASE.csv`, and `NAV_BASE.csv` in that directory. The console then draws low airways that cross the selected take. Jet and Q routes are a second toggle. The subscription is not part of this repo. A resolved cache, `nasr-airways.sqlite`, is written beside those CSVs.
+
+## FAA registry
+
+The nightly FAA file is a comma-delimited zip, not an API. Download it from the [releasable aircraft download page](https://www.faa.gov/licenses_certificates/aircraft_certification/aircraft_registry/releasable_aircraft_download): <!-- pragma: allowlist secret -->
+
+https://registry.faa.gov/database/ReleasableAircraft.zip <!-- pragma: allowlist secret -->
+
+Build the index yourself. A take does not download it, and the tests do not either.
+
+```bash
+python -m faa_registry build path/to/ReleasableAircraft.zip
+```
+
+That writes `faa_registry.sqlite` in the cwd. `MOTORID_FAA_DB` selects another path. Copy the sqlite file to the Pi; the Pi does not need the zip. The join key is the Mode S hex (`takes.icao24`). A callsign such as `DAL2614` is never the key.
+
+If that index file is missing, recording still runs. Derived make/model stay on `aircraft.json` `t` plus the type table.
+
+`MOTORID_ADSBDB=1` enables asynchronous aircraft enrichment. Live SBS ingest
+and audio recording use local FAA/type data and the existing cache only.
+When a take closes, its real ICAO address is queued in `motorid.sqlite`; a
+background worker fetches adsbdb afterward. Jobs survive restart. Timeouts,
+429/5xx responses, and malformed responses retry with backoff instead of
+becoming permanent misses. Non-ICAO `~` addresses are never looked up.
+A callsign is never a lookup key, and flight routes are never stored.
+
+## STC numbers on recorded tails
+
+The FAA registry index does not list installed STCs. Download Form 337s yourself from CARES for tails that already have a WAV. The program only reads files you put on disk. It does not log in to CARES.
+
+Download the DRS bulk zip of certificates that exist (the page cites `STC_08312026.zip`) from the [Dynamic Regulatory System STC page](https://drs.faa.gov/browse/STC/doctypeDetails). Form 337s are part of the aircraft record ([request copies](https://www.faa.gov/licenses_certificates/aircraft_certification/aircraft_registry/copies_aircraft_records), [CARES](https://cares.faa.gov)). Do not commit the zip or the 337 files.
+
+Put each tail's 337 text in a folder named with its N-number (`N382DN/form.txt`). A `.pdf` is read with `pdftotext` when that program is on `PATH`. A file that is not text, and has no `pdftotext`, is skipped.
+
+```bash
+python -m stc_records build-drs path/to/STC_08312026.zip
+python -m stc_records import-337 path/to/337s
+```
+
+`build-drs` writes `stc_index.sqlite` in the cwd. `MOTORID_STC_DB` selects another path. The zip needs a CSV whose header names the STC number, the holder, and a title or description. Column order does not matter. `import-337` stores STC numbers on the take's hex in `motorid.sqlite` and copies the certificate title and holder from that index when the number matches. A number with no index row is still kept. The import does not rewrite raw SBS lines or derived labels.
+
+The console shows those numbers on the take. When `MOTORID_ADSBDB=1` and a cached adsbdb type adds a token the FAA model does not have, that token (the `SL` in `A321 211SL`) is stored as `enthusiast_type` and shown next to the engine. It does not replace `model`.
 
 ---
 

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 from catalog import Catalog
-from derive import build_derived
+from derive import address_is_non_icao, build_derived
 from type_designator import DEFAULT_TYPE_TABLE, load_type_table, lookup_type
 
 from tests.sbs_lines import msg1, msg3
@@ -41,6 +41,13 @@ class LookupTypeTests(unittest.TestCase):
 
 
 class BuildDerivedTests(unittest.TestCase):
+    def test_non_icao_classification_uses_raw_marker_and_parsed_flag(self):
+        raw_only = [_line(msg1(icao="~AC90A8"), "1", {"addr_non_icao": False})]
+        parsed_only = [_line(msg1(), "1", {"addr_non_icao": True})]
+        self.assertTrue(address_is_non_icao("ac90a8", raw_only))
+        self.assertTrue(address_is_non_icao("ac90a8", parsed_only))
+        self.assertFalse(address_is_non_icao("ac90a8", [_line(msg1())]))
+
     def test_callsign_comes_from_msg1_not_msg3(self):
         lines = [
             _line(msg1(callsign="UAL123"), "1", {"msg_type": "1", "callsign": "UAL123", "icao24": "ac90a8", "addr_non_icao": False}),

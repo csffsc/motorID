@@ -44,7 +44,16 @@ class CatalogSchemaTests(unittest.TestCase):
         self.catalog.migrate()
         self.assertEqual(
             self.catalog.table_names(),
-            ["aircraft_json_snapshots", "derived", "reviews", "sbs_lines", "takes"],
+            [
+                "adsbdb_cache",
+                "adsbdb_jobs",
+                "aircraft_json_snapshots",
+                "airframe_stcs",
+                "derived",
+                "reviews",
+                "sbs_lines",
+                "takes",
+            ],
         )
         self.assertEqual(
             self.catalog.column_types("reviews"),

@@ -124,6 +124,7 @@
   button.verdict[aria-pressed="true"] { background: #1c1915; color: #fffdf8; }
   #detail h2 { margin: 0 0 8px; font-size: 16px; }
   #detail p { margin: 4px 0; }
+  #detail-stcs p { margin: 4px 0; }
   audio { width: 100%; }
   #filter-dialog {
     width: min(640px, calc(100vw - 32px));
@@ -206,6 +207,7 @@
   <section id="detail">
     <h2 id="detail-title">No take selected</h2>
     <p id="detail-meta"></p>
+    <div id="detail-stcs"></div>
     <audio id="player" controls></audio>
     <div class="verdict-row">
       <button class="verdict" type="button" data-verdict="good">Good</button>
@@ -524,8 +526,10 @@ function renderDetail() {
   const detail = state.detail;
   const title = document.getElementById("detail-title");
   const meta = document.getElementById("detail-meta");
+  const stcs = document.getElementById("detail-stcs");
   const note = document.getElementById("detail-note");
   const player = document.getElementById("player");
+  stcs.replaceChildren();
   if (!detail) {
     title.textContent = "No take selected";
     meta.textContent = "";
@@ -534,8 +538,21 @@ function renderDetail() {
     return;
   }
   title.textContent = detail.icao24 + " · " + takeLabel(detail);
-  const bits = [detail.callsign, detail.reg, detail.started_at].filter(Boolean);
+  const engine = [detail.engine_model, detail.enthusiast_type].filter(Boolean).join(" ");
+  const bits = [
+    detail.callsign,
+    detail.engine_manufacturer,
+    engine,
+    detail.reg,
+    detail.started_at
+  ].filter(Boolean);
   meta.textContent = bits.join(" · ");
+  const items = Array.isArray(detail.stcs) ? detail.stcs : [];
+  for (const item of items) {
+    const line = document.createElement("p");
+    line.textContent = [item.number, item.title, item.holder].filter(Boolean).join(" · ");
+    stcs.append(line);
+  }
   note.textContent = detail.note || "";
   player.src = "/takes/" + detail.id + "/play";
   for (const button of document.querySelectorAll(".verdict")) {

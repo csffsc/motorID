@@ -74,6 +74,15 @@ def _summary(row: dict) -> dict:
         "icao_type": row["icao_type"],
         "callsign": row["callsign"],
         "reg": row["reg"],
+        "serial_number": row["serial_number"],
+        "n_engines": row["n_engines"],
+        "tc_data_sheet": row["tc_data_sheet"],
+        "engine_manufacturer": row["engine_manufacturer"],
+        "engine_model": row["engine_model"],
+        "engine_type": row["engine_type"],
+        "engine_thrust_lb": row["engine_thrust_lb"],
+        "engine_horsepower": row["engine_horsepower"],
+        "registry_hit": bool(row["registry_hit"]),
         "lookup_hit": _flag(row["lookup_hit"]),
         "has_snapshot": bool(row["has_snapshot"]),
         "note": row["note"],
@@ -81,7 +90,7 @@ def _summary(row: dict) -> dict:
     }
 
 
-def _detail(row: dict) -> dict:
+def _detail(row: dict, stcs=None) -> dict:
     body = _summary(row)
     body["callsign"] = row["callsign"]
     body["reg"] = row["reg"]
@@ -89,6 +98,8 @@ def _detail(row: dict) -> dict:
     body["has_snapshot"] = bool(row["has_snapshot"])
     body["note"] = row["note"]
     body["reviewed_at"] = row["reviewed_at"]
+    body["enthusiast_type"] = row.get("enthusiast_type")
+    body["stcs"] = [] if stcs is None else stcs
     return body
 
 
@@ -186,7 +197,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if row is None:
             self._json(404, {"error": "take not found"})
             return
-        self._json(200, _detail(row))
+        stcs = []
+        if row["addr_non_icao"] == 0:
+            stcs = self.catalog.stcs_for_hex(row["icao24"])
+        self._json(200, _detail(row, stcs))
 
     def _sbs(self, take_id: int) -> None:
         if self.catalog.review_row(take_id) is None:
