@@ -10,6 +10,8 @@ import threading
 import time
 from datetime import datetime
 
+import record_paths
+
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 AUDIORECORD_CMD = os.path.join(SCRIPT_DIR, "audiorecord_cmd.py")
 
@@ -128,7 +130,11 @@ def monitor_network():
     # Start dump1090 with network support
     print("Starting dump1090/readsb monitoring...")
     print(f"Connecting to {DUMP1090_HOST}:{DUMP1090_PORT}")
-    print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}\n")
+    print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}")
+    if RECORD_AUDIO:
+        record_dir, record_source = record_paths.resolve_record_dir()
+        print(record_paths.format_record_dir(record_dir, record_source))
+    print()
     
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.connect((DUMP1090_HOST, DUMP1090_PORT))
