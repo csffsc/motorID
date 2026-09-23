@@ -9,3 +9,5 @@ recordings/
 recording/
 *.wav
 *.flac
+*.sqlite
+*.sqlite-*

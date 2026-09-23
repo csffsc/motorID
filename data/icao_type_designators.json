@@ -1,0 +1,17 @@
+{
+  "A320": {"manufacturer": "AIRBUS", "model": "A320", "submodel": "A320-200"},
+  "A20N": {"manufacturer": "AIRBUS", "model": "A320", "submodel": "A320neo"},
+  "A321": {"manufacturer": "AIRBUS", "model": "A321", "submodel": "A321-200"},
+  "B738": {"manufacturer": "BOEING", "model": "737-800", "submodel": "737-800"},
+  "B739": {"manufacturer": "BOEING", "model": "737-900", "submodel": "737-900"},
+  "B38M": {"manufacturer": "BOEING", "model": "737 MAX", "submodel": "737-8"},
+  "BE20": {"manufacturer": "BEECH", "model": "200", "submodel": "Super King Air 200"},
+  "C172": {"manufacturer": "CESSNA", "model": "172", "submodel": "172"},
+  "C182": {"manufacturer": "CESSNA", "model": "182", "submodel": "182"},
+  "C208": {"manufacturer": "CESSNA", "model": "208", "submodel": "Caravan"},
+  "CRJ9": {"manufacturer": "BOMBARDIER", "model": "CL-600", "submodel": "CRJ-900"},
+  "E75L": {"manufacturer": "EMBRAER", "model": "ERJ-170", "submodel": "175 (long wing)"},
+  "H60": {"manufacturer": "SIKORSKY", "model": "S-70", "submodel": "H-60"},
+  "P28A": {"manufacturer": "PIPER", "model": "PA-28", "submodel": "Cherokee"},
+  "PC12": {"manufacturer": "PILATUS", "model": "PC-12", "submodel": "PC-12"}
+}

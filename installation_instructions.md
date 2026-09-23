@@ -1,22 +1,25 @@
 # Install and run
 
-`geofence.py` reads SBS1 on port 30003. It tracks aircraft inside 8.8 km and ≤ 7500 ft, and runs `audiorecord_cmd.py` for 90 s when the predicted closest approach is inside 4 km. The mic opens about 45 s before that point, so the flyover sits in the middle of the file. One venv for both scripts; always use `.venv/bin/python`.
+`geofence.py` reads SBS1 on port 30003. A catalog take opens on a breach inside 4 km and ≤ 10000 ft. The mic is separate: it tracks out to 8.8 km and ≤ 7500 ft, and records 90 s when the predicted closest approach is inside 4 km, opening about 45 s before that point. One venv for both scripts; always use `.venv/bin/python`.
 
 ## Shared
 
 | | |
 |---|---|
 | Center | 42.52862, −71.34803 |
-| Track radius | 8.8 km |
-| Altitude | ≤ 7500 ft |
+| Catalog gate | 4 km, ≤ 10000 ft |
+| Track radius | 8.8 km, ≤ 7500 ft |
 | Record | 90 s, centered on a closest approach inside 4 km |
 | Re-arm | that aircraft must open 0.6 km past the pass minimum; a hover inside 4 km records once until it leaves past 4.6 km |
 | Mic | one take, no queue |
-| Stream | SBS1 `MSG,3` and `MSG,4` |
+| Stream | SBS-1, all MSG types archived; mic uses `MSG,3` and `MSG,4` |
+| Catalog | `motorid.sqlite` in the cwd (`MOTORID_DB` overrides). WAV stays a file. |
 
-Env: `DUMP1090_HOST`, `DUMP1090_PORT` (default 30003), `MOTORID_RECORD` (`1`/`0`). A position line prints ICAO, flight, alt, lat/lon, distance. Climbing through 7500 ft or leaving the 8.8 km track fence ends the take early. If ADS-B drops out, the 90 s cap still finishes the file. Ctrl+C stops. WAV is 32 kHz mono 32-bit, named `recording_<ICAO>_…_mean_X_range_Y.wav` in the cwd. `--icao` on the recorder is alphanumeric, max 10.
+Env: `DUMP1090_HOST`, `DUMP1090_PORT` (default 30003), `MOTORID_RECORD` (`1`/`0`), `MOTORID_AUDIO_DEVICE` (capture index or name substring), `MOTORID_DB`, `MOTORID_FAA_DB` (optional FAA sqlite; missing file does not stop recording), `MOTORID_STC_DB` (optional STC title index; a missing file leaves titles blank), `MOTORID_ADSBDB` (default off), `MOTORID_AIRCRAFT_JSON` (default `/run/readsb/aircraft.json`, file only), `MOTORID_JOIN_DB` (optional extra SQLite, path-separator list), `MOTORID_NASR` (optional directory of NASR CSV files). A breach prints ICAO, flight, alt, lat/lon, distance and opens a catalog take. Every SBS line for that hex (pre-roll plus the rest of the take) is stored raw. The mic opens later, on closest approach. Climbing through 7500 ft or leaving the 8.8 km track fence ends the recording early. If ADS-B drops out, the 90 s cap still finishes the file. Ctrl+C stops. WAV is mono 32-bit, named `recording_<ICAO>_…_mean_X_range_Y.wav` in the cwd. Sample rate is **32 kHz** when the card supports it natively; otherwise **48 kHz** (or the USB device default). `--icao` on the recorder is alphanumeric, max 10. `--device` selects the capture device; `geofence.py` passes it through from `MOTORID_AUDIO_DEVICE`. Make/model/submodel are derived from `aircraft.json` `t` plus `data/icao_type_designators.json` and never replace the raw lines.
 
 `requirements.txt` is `numpy` and `sounddevice` for the recorder. `geofence.py` and `pass_tracker.py` are stdlib. Python **3.12 or 3.13**: current numpy 2.5 needs ≥3.12; 3.13 needs numpy ≥2.1. `sounddevice` is ≥3.7.
+
+Tests (no mic or RTL-SDR required): `python3 -m unittest discover -s tests -v`
 
 ---
 
@@ -34,18 +37,118 @@ sdrpi’s `/usr/bin/python3` is 3.13.5; `python3` works if that is what `python3
 
 ```bash
 ss -lntp | grep 30003
+arecord -l
 .venv/bin/python -c "import sounddevice as sd; print(sd.query_devices())"
 .venv/bin/python audiorecord_cmd.py --duration 5 --filename recording.wav
 .venv/bin/python geofence.py
 ```
 
-Need an input with `max_input_channels > 0`. Electret goes into a USB ADC with plug-in power (Pi 3.5 mm is out only). Stick + sound card: use a solid 5.1 V / 3 A USB-C supply.
+Need an input with `max_input_channels > 0`. Use the **USB Audio** device, not `bcm2835`. The outdoor electret is the ETS ML1-WPCF into an MLI-1U USB interface (Pi 3.5 mm is out only). Stick + sound card: use a solid 5.1 V / 3 A USB-C supply, and a powered USB hub if they share the bus.
 
 Watch only: `MOTORID_RECORD=0 .venv/bin/python geofence.py`
 
 - Connection refused → start readsb/dump1090
 - PortAudio / no input → `libportaudio2` or the USB card
 - Recorder not found → run from the repo with `.venv/bin/python`
+
+---
+
+## Raspberry Pi: MLI-1U + ML1-WPCF
+
+The field recorder is an ETS **ML1-WPCF** outdoor electret into an ETS **MLI-1U** USB microphone interface. The Pi 3.5 mm jack is **output-only**; do not plug the microphone there.
+
+### Hardware
+
+1. Plug the ML1-WPCF **3.5 mm** connector into the MLI-1U **mic** jack.
+2. Plug the MLI-1U **USB** cable into the Raspberry Pi. The MLI-1U is class-compliant USB Audio (no vendor driver).
+3. Keep the microphone cable **≤ 25 ft** (ML1 limit).
+4. If the MLI-1U shares the Pi USB bus with the RTL-SDR stick, put both on a **powered USB hub**. Use a solid 5.1 V / 3 A USB-C supply for the Pi.
+
+On the MLI-1U box:
+
+- **Mute off** (mute indicator not lit).
+- Low-cut in the **20–150 Hz** range. For wind, set it near **20–50 Hz**.
+- Do **not** use the **200 Hz–1.5 kHz** low-cut range. That band removes engine, prop, and tire rumble.
+- **Gain:** start at mid-travel. Leave headroom so a close flyover or a tractor does not clip.
+
+Datasheets: [MLI-1U](https://www.etsnm.com/wp-content/uploads/2024/04/MLI-1U.pdf), [ML1-WPCF](https://www.etsnm.com/wp-content/uploads/2024/04/ML1-WPCF.pdf).
+
+### Pick USB Audio, not bcm2835
+
+```bash
+arecord -l
+.venv/bin/python -c "import sounddevice as sd; print(sd.query_devices())"
+```
+
+Choose the **USB Audio** capture device. `bcm2835` is the Pi analog/HDMI output path.
+
+### Device selection and sample rate
+
+`audiorecord_cmd.py --device` takes a PortAudio **index** or a **name substring**. `geofence.py` passes that through as `--device` from `MOTORID_AUDIO_DEVICE`.
+
+| Spec | Result |
+|---|---|
+| `--device USB` or `MOTORID_AUDIO_DEVICE=USB` | First capture device whose name contains `USB` |
+| `--device 1` or `MOTORID_AUDIO_DEVICE=1` | PortAudio device index 1 |
+| `--device "USB Audio"` | Same, quoted so the space is one argument |
+| Unset | Prefer a USB capture device if one exists; otherwise PortAudio’s default |
+
+CLI `--device` overrides the env var. If `query_devices()` only shows `pulse`/`default`, set `MOTORID_AUDIO_DEVICE` to the USB `hw:` entry so PortAudio does not resample through Pulse.
+
+motorID asks for **32 kHz**. Many USB Audio Class devices do not offer that rate. If 32 kHz is not native, the recorder uses **48000**, or the device default if 48 kHz is not native either, so PortAudio does not fail or resample badly. Peak-normalization of the WAV is unchanged.
+
+```bash
+MOTORID_AUDIO_DEVICE=USB .venv/bin/python geofence.py
+.venv/bin/python audiorecord_cmd.py --duration 5 --device USB --filename recording.wav
+.venv/bin/python audiorecord_cmd.py --duration 5 --device "USB Audio"
+```
+
+---
+
+## Visual console
+
+`.venv/bin/python review_api.py` listens on `127.0.0.1:8765`. Open that address in a browser on the same machine. From a Mac, forward it with `ssh -L 8765:127.0.0.1:8765 sdr@sdrpi` and open `http://127.0.0.1:8765`.
+
+The page lists takes, draws each ADS-B position and the path between them, and plays the WAV. The chart toggle is FAA sectional, FAA IFR enroute low, or a plain plot. Chart tiles load in the browser from `tiles.arcgis.com`.
+
+`MOTORID_JOIN_DB` adds layers. A table needs `lat`, `lon`, and `take_id` or `icao24`. `recv_at`, `seq`, or `id` makes it a path. `label`, `alt`, and `note` show on hover.
+
+`MOTORID_NASR` is a directory you download from the FAA 28-day NASR subscription. It needs `AWY_BASE.csv`, `AWY_SEG_ALT.csv`, `FIX_BASE.csv`, and `NAV_BASE.csv` in that directory. The console then draws low airways that cross the selected take. Jet and Q routes are a second toggle. The subscription is not part of this repo. A resolved cache, `nasr-airways.sqlite`, is written beside those CSVs.
+
+## FAA registry
+
+The nightly FAA file is a comma-delimited zip, not an API. Download it from the [releasable aircraft download page](https://www.faa.gov/licenses_certificates/aircraft_certification/aircraft_registry/releasable_aircraft_download): <!-- pragma: allowlist secret -->
+
+https://registry.faa.gov/database/ReleasableAircraft.zip <!-- pragma: allowlist secret -->
+
+Build the index yourself. A take does not download it, and the tests do not either.
+
+```bash
+python -m faa_registry build path/to/ReleasableAircraft.zip
+```
+
+That writes `faa_registry.sqlite` in the cwd. `MOTORID_FAA_DB` selects another path. Copy the sqlite file to the Pi; the Pi does not need the zip. The join key is the Mode S hex (`takes.icao24`). A callsign such as `DAL2614` is never the key.
+
+If that index file is missing, recording still runs. Derived make/model stay on `aircraft.json` `t` plus the type table.
+
+`MOTORID_ADSBDB=1` asks `api.adsbdb.com` for a registration only when the FAA index missed and `reg` is still empty. The default is off. That client does not call `?callsign=` and does not store flight routes.
+
+## STC numbers on recorded tails
+
+The FAA registry index does not list installed STCs. Download Form 337s yourself from CARES for tails that already have a WAV. The program only reads files you put on disk. It does not log in to CARES.
+
+Download the DRS bulk zip of certificates that exist (the page cites `STC_08312026.zip`) from the [Dynamic Regulatory System STC page](https://drs.faa.gov/browse/STC/doctypeDetails). Form 337s are part of the aircraft record ([request copies](https://www.faa.gov/licenses_certificates/aircraft_certification/aircraft_registry/copies_aircraft_records), [CARES](https://cares.faa.gov)). Do not commit the zip or the 337 files.
+
+Put each tail's 337 text in a folder named with its N-number (`N382DN/form.txt`). A `.pdf` is read with `pdftotext` when that program is on `PATH`. A file that is not text, and has no `pdftotext`, is skipped.
+
+```bash
+python -m stc_records build-drs path/to/STC_08312026.zip
+python -m stc_records import-337 path/to/337s
+```
+
+`build-drs` writes `stc_index.sqlite` in the cwd. `MOTORID_STC_DB` selects another path. The zip needs a CSV whose header names the STC number, the holder, and a title or description. Column order does not matter. `import-337` stores STC numbers on the take's hex in `motorid.sqlite` and copies the certificate title and holder from that index when the number matches. A number with no index row is still kept. The import does not rewrite raw SBS lines or derived labels.
+
+The console shows those numbers on the take. When `MOTORID_ADSBDB=1` and a cached adsbdb type adds a token the FAA model does not have, that token (the `SL` in `A321 211SL`) is stored as `enthusiast_type` and shown next to the engine. It does not replace `model`. A failed adsbdb fetch is cached and not retried for that hex. The client still does not call `?callsign=` and does not store flight routes.
 
 ---
 
@@ -69,7 +172,7 @@ DUMP1090_HOST=100.69.136.21 .venv/bin/python geofence.py
 MOTORID_RECORD=1 .venv/bin/python geofence.py
 ```
 
-`MOTORID_RECORD=1` uses whatever mic the Mac has. For that, `brew install portaudio` before pip.
+`MOTORID_RECORD=1` uses whatever mic the Mac has (`MOTORID_AUDIO_DEVICE` / `--device` still apply). For that, `brew install portaudio` before pip.
 
 - Connection refused → Tailscale down, or `nc -vz sdrpi 30003` fails
 - Recorder not found → run from the repo with `.venv/bin/python`
