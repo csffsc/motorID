@@ -5,6 +5,16 @@ import threading
 import time
 from datetime import datetime
 import argparse
+import sys
+
+from audio_device import (
+    PREFERRED_SAMPLERATE,
+    USB_FALLBACK_SAMPLERATE,
+    coerce_default_input_index,
+    device_spec_from_cli_and_env,
+    resolve_input_device_index,
+    resolve_samplerate,
+)
 
 CHUNK_SECONDS = 1.0
 
@@ -17,6 +27,7 @@ class ContinuousRecorder:
         fs=32000,
         channels=1,
         icao=None,
+        device=None,
         chunk_seconds=CHUNK_SECONDS,
     ):
         """
@@ -28,6 +39,7 @@ class ContinuousRecorder:
             fs (int): Sampling frequency in Hz
             channels (int): Number of audio channels
             icao (str): ICAO 4-character code for the recording
+            device: PortAudio input device index, or None for the host default
             chunk_seconds (float): Length of each capture. Short chunks let SIGINT save within about a second.
         """
         self.filename = str(filename)
@@ -36,6 +48,7 @@ class ContinuousRecorder:
         self.fs = fs
         self.channels = channels
         self.icao = icao
+        self.device = device
         self.recording = False
         self.audio_data = []
         self.thread = None
@@ -86,7 +99,13 @@ class ContinuousRecorder:
             if frames <= 0:
                 break
             # Short chunks so a stop can finish the current capture and save.
-            chunk = sd.rec(frames, samplerate=self.fs, channels=self.channels)
+            rec_kwargs = {
+                "samplerate": self.fs,
+                "channels": self.channels,
+            }
+            if self.device is not None:
+                rec_kwargs["device"] = self.device
+            chunk = sd.rec(frames, **rec_kwargs)
             sd.wait()
             self.audio_data.append(chunk)
             recorded += frames / self.fs
@@ -162,6 +181,35 @@ class ContinuousRecorder:
             wf.setframerate(self.fs)
             wf.writeframes(scaled_audio.tobytes())
 
+
+def _input_rate_supported(device, samplerate, channels=1):
+    try:
+        sd.check_input_settings(
+            device=device,
+            channels=channels,
+            samplerate=samplerate,
+        )
+        return True
+    except (ValueError, TypeError, sd.PortAudioError):
+        return False
+
+
+def _default_input_index():
+    return coerce_default_input_index(sd.default.device)
+
+
+def _device_default_samplerate(devices, index):
+    lookup = index
+    if lookup is None:
+        lookup = _default_input_index()
+    if lookup is None or lookup < 0 or lookup >= len(devices):
+        return None
+    rate = devices[lookup].get("default_samplerate")
+    if not rate:
+        return None
+    return int(rate)
+
+
 def main():
     """
     Main function to parse command line arguments and run the recorder
@@ -171,6 +219,12 @@ def main():
     parser.add_argument('--duration', type=int, default=5, help='Duration to record in seconds (default: 5)')
     parser.add_argument('--filename', type=str, default='recording.wav', help='Output filename (default: recording.wav)')
     parser.add_argument('--icao', type=str, default=None, help='ICAO 4-character code (max 10 alphanumeric characters)')
+    parser.add_argument(
+        '--device',
+        type=str,
+        default=None,
+        help='Capture device index or name substring (default: MOTORID_AUDIO_DEVICE, else USB if present)',
+    )
     
     args = parser.parse_args()
     
@@ -180,9 +234,38 @@ def main():
             args.icao = None
         elif not args.icao.isalnum() or len(args.icao) > 10:
             raise ValueError("ICAO code must be alphanumeric and no more than 10 characters")
+
+    spec = device_spec_from_cli_and_env(args.device)
+    devices = list(sd.query_devices())
+    try:
+        index = resolve_input_device_index(spec, devices)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        print(sd.query_devices(), file=sys.stderr)
+        raise SystemExit(2) from exc
+
+    fs = resolve_samplerate(
+        preferred=PREFERRED_SAMPLERATE,
+        fallback=USB_FALLBACK_SAMPLERATE,
+        device_default=_device_default_samplerate(devices, index),
+        is_supported=lambda rate: _input_rate_supported(index, rate),
+    )
+    if index is None:
+        device_name = "PortAudio default"
+        device_label = "default"
+    else:
+        device_name = devices[index].get("name") or f"device {index}"
+        device_label = str(index)
+    print(f"Using input device {device_label} ({device_name}) at {fs} Hz")
     
     # Create recorder instance
-    recorder = ContinuousRecorder(filename=args.filename, duration=args.duration, icao=args.icao)
+    recorder = ContinuousRecorder(
+        filename=args.filename,
+        duration=args.duration,
+        fs=fs,
+        icao=args.icao,
+        device=index,
+    )
     
     # Start recording
     recorder.start_recording()
