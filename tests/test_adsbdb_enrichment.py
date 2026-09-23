@@ -7,10 +7,13 @@ import threading
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 from unittest.mock import patch
 
+import geofence
 from adsbdb_enrichment import AdsbdbEnricher, retry_delay, utc_now
 from catalog import Catalog
+from tests.sbs_lines import msg3
 
 
 NOW = datetime(2026, 9, 23, 12, 0, tzinfo=timezone.utc)
@@ -461,6 +464,213 @@ class AdsbdbEnricherTests(unittest.TestCase):
             worker._thread.join(timeout=1.0)
 
         self.assertFalse(worker._thread.is_alive())
+
+
+class MonitorLifecycleTests(unittest.TestCase):
+    def _run_monitor(self, adsbdb_is_enabled):
+        events = []
+        captured = {}
+
+        class FakeCatalog:
+            path = "catalog.sqlite"
+
+            def non_icao_take_ids(self):
+                events.append("non-icao-ids")
+                return [17]
+
+            def refresh_derived(self, take_id, type_table):
+                events.append(("refresh", take_id, type_table))
+
+            def enqueue_missing_adsbdb(self):
+                events.append("enqueue-missing")
+
+            def enqueue_adsbdb_for_take(self, take_id):
+                events.append(("enqueue-take", take_id))
+
+            def close(self):
+                events.append("catalog-close")
+
+        class FakeEnricher:
+            def __init__(self, path, faa_db_path, type_table):
+                events.append(("worker-init", path, faa_db_path, type_table))
+
+            def start(self):
+                events.append("worker-start")
+
+            def stop(self):
+                events.append("worker-stop")
+
+        class FakeSession:
+            def __init__(self, catalog, **kwargs):
+                captured["on_take_closed"] = kwargs.get("on_take_closed")
+                events.append("session-init")
+
+            def ingest(self, line):
+                events.append(("ingest", line))
+                callback = captured["on_take_closed"]
+                if callback is not None:
+                    callback(42)
+
+        class FakeSocket:
+            def __init__(self):
+                self._chunks = [b"line\n", b""]
+
+            def connect(self, address):
+                events.append(("connect", address))
+
+            def recv(self, _size):
+                return self._chunks.pop(0)
+
+            def close(self):
+                events.append("socket-close")
+
+        catalog = FakeCatalog()
+        with patch.object(geofence, "Catalog", return_value=catalog), patch.object(
+            geofence, "AdsbdbEnricher", FakeEnricher, create=True
+        ), patch.object(
+            geofence,
+            "adsbdb_enabled",
+            return_value=adsbdb_is_enabled,
+            create=True,
+        ), patch.object(
+            geofence, "CaptureSession", FakeSession
+        ), patch.object(
+            geofence.socket, "socket", return_value=FakeSocket()
+        ), patch.object(
+            geofence, "resolve_faa_db_path", return_value="faa.sqlite"
+        ), patch.object(
+            geofence, "resolve_db_path", return_value="catalog.sqlite"
+        ), patch.object(
+            geofence, "aircraft_json_path", return_value=None
+        ), patch.object(
+            geofence, "load_type_table", return_value={"B738": {}}
+        ), patch(
+            "sys.stdout", StringIO()
+        ):
+            geofence.monitor_network()
+        return events, captured
+
+    def test_disabled_repairs_non_icao_rows_without_recovery_or_worker(self):
+        events, captured = self._run_monitor(False)
+
+        self.assertEqual(events[:2], [
+            "non-icao-ids",
+            ("refresh", 17, {"B738": {}}),
+        ])
+        self.assertIsNone(captured["on_take_closed"])
+        self.assertNotIn("enqueue-missing", events)
+        self.assertNotIn("worker-start", events)
+        self.assertNotIn("worker-stop", events)
+        self.assertLess(events.index(("refresh", 17, {"B738": {}})), events.index("session-init"))
+
+    def test_enabled_recovers_starts_enqueues_closed_takes_and_stops(self):
+        events, captured = self._run_monitor(True)
+
+        self.assertIsNotNone(captured["on_take_closed"])
+        self.assertEqual(events.count("enqueue-missing"), 1)
+        self.assertEqual(events.count("worker-start"), 1)
+        self.assertEqual(events.count(("enqueue-take", 42)), 1)
+        self.assertEqual(events.count("worker-stop"), 1)
+        self.assertLess(events.index(("refresh", 17, {"B738": {}})), events.index("enqueue-missing"))
+        self.assertLess(events.index("enqueue-missing"), events.index("worker-start"))
+        self.assertLess(events.index("worker-stop"), events.index("catalog-close"))
+
+    def test_blocking_worker_fetch_does_not_delay_ingest_or_recorder_start(self):
+        folder = tempfile.TemporaryDirectory()
+        db_path = os.path.join(folder.name, "motorid.sqlite")
+        seed = Catalog(db_path)
+        old_take = seed.open_take("A46310", "t", 4.0, 10000)
+        seed.upsert_derived(old_take, {"addr_non_icao": 0})
+        seed.close()
+
+        fetch_entered = threading.Event()
+        release_fetch = threading.Event()
+        ingest_started = threading.Event()
+        recorder_started = threading.Event()
+        workers = []
+
+        def blocking_fetch(_hex_code):
+            fetch_entered.set()
+            release_fetch.wait(timeout=2.0)
+            return None
+
+        def worker_factory(path, faa_db_path, type_table):
+            worker = AdsbdbEnricher(
+                path,
+                faa_db_path=faa_db_path,
+                type_table=type_table,
+                fetch=blocking_fetch,
+            )
+            workers.append(worker)
+            return worker
+
+        class ObservedCaptureSession(geofence.CaptureSession):
+            def ingest(self, raw, recv_at=None):
+                ingest_started.set()
+                return super().ingest(raw, recv_at)
+
+        class FakeSocket:
+            def __init__(self):
+                self._chunks = [f"{msg3()}\n".encode(), b""]
+
+            def connect(self, _address):
+                pass
+
+            def recv(self, _size):
+                if self._chunks:
+                    return self._chunks.pop(0)
+                return b""
+
+            def close(self):
+                pass
+
+        def fake_trigger_action(*_args, **_kwargs):
+            recorder_started.set()
+            return None
+
+        monitor_thread = threading.Thread(target=geofence.monitor_network)
+        try:
+            with patch.object(
+                geofence, "AdsbdbEnricher", side_effect=worker_factory, create=True
+            ), patch.object(
+                geofence, "adsbdb_enabled", return_value=True, create=True
+            ), patch.object(
+                geofence, "CaptureSession", ObservedCaptureSession
+            ), patch.object(
+                geofence.socket, "socket", return_value=FakeSocket()
+            ), patch.object(
+                geofence,
+                "resolve_faa_db_path",
+                return_value=os.path.join(folder.name, "faa.sqlite"),
+            ), patch.object(
+                geofence, "resolve_db_path", return_value=db_path
+            ), patch.object(
+                geofence, "aircraft_json_path", return_value=None
+            ), patch.object(
+                geofence, "load_type_table", return_value={}
+            ), patch.object(
+                geofence, "trigger_action", side_effect=fake_trigger_action
+            ), patch.object(
+                geofence, "RECORD_AUDIO", True
+            ), patch(
+                "sys.stdout", StringIO()
+            ):
+                monitor_thread.start()
+                self.assertTrue(fetch_entered.wait(timeout=1.0))
+                self.assertTrue(ingest_started.wait(timeout=1.0))
+                self.assertTrue(recorder_started.wait(timeout=1.0))
+                self.assertFalse(release_fetch.is_set())
+                release_fetch.set()
+                monitor_thread.join(timeout=2.0)
+                self.assertFalse(monitor_thread.is_alive())
+        finally:
+            release_fetch.set()
+            monitor_thread.join(timeout=2.0)
+            for worker in workers:
+                if worker._thread is not None:
+                    worker._thread.join(timeout=1.0)
+                worker._catalog.close()
+            folder.cleanup()
 
 
 if __name__ == "__main__":

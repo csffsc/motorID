@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import tempfile
@@ -41,7 +42,13 @@ class SessionCase(unittest.TestCase):
         self.catalog.close()
         self._dir.cleanup()
 
-    def session(self, record_audio=False, ring=None, recording_seconds=10**6):
+    def session(
+        self,
+        record_audio=False,
+        ring=None,
+        recording_seconds=10**6,
+        on_take_closed=None,
+    ):
         return geofence.CaptureSession(
             self.catalog,
             ring=ring,
@@ -51,10 +58,10 @@ class SessionCase(unittest.TestCase):
             fence_radius_km=4.0,
             altitude_breach_ft=10000,
             recording_seconds=recording_seconds,
+            on_take_closed=on_take_closed,
         )
 
     def written(self, path, payload):
-        import json
         self.aircraft_path = path
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
@@ -187,6 +194,96 @@ class ArchiveTests(SessionCase):
         self.assertNotIn(first, raws)
         self.assertNotIn(second, raws)
         self.assertEqual(raws, [third, msg3()])
+
+
+class CloseCallbackTests(SessionCase):
+    def test_close_notifies_once_after_session_lock_is_released(self):
+        closed = []
+        session = None
+
+        def on_take_closed(take_id):
+            self.assertFalse(session._lock.locked())
+            closed.append(take_id)
+
+        session = self.session(on_take_closed=on_take_closed)
+        with patch("sys.stdout", StringIO()):
+            take_id = session.ingest(msg3())
+        session.close_take("ac90a8", take_id)
+
+        self.assertEqual(closed, [take_id])
+
+    def test_stale_take_id_does_not_notify_or_close_current_take(self):
+        closed = []
+        session = self.session(on_take_closed=closed.append)
+        with patch("sys.stdout", StringIO()):
+            first = session.ingest(msg3())
+            session.ingest(msg3(alt=12000, lat=INSIDE_LAT, lon=INSIDE_LON))
+            second = session.ingest(msg3(alt=9000))
+        self.assertEqual(closed, [first])
+
+        closed.clear()
+        session.close_take("ac90a8", first)
+
+        self.assertEqual(closed, [])
+        self.assertEqual(session.open_takes["ac90a8"], second)
+
+    def test_repeated_close_notifies_only_once(self):
+        closed = []
+        session = self.session(on_take_closed=closed.append)
+        with patch("sys.stdout", StringIO()):
+            take_id = session.ingest(msg3())
+
+        session.close_take("ac90a8", take_id)
+        session.close_take("ac90a8", take_id)
+
+        self.assertEqual(closed, [take_id])
+
+    def test_recorder_completion_notifies_after_audio_metadata_is_patched(self):
+        closed = []
+        session = None
+        stdout = (
+            "Using input device 1 (USB PnP Audio Device) at 32000 Hz\n"
+            "Recording stopped and saved to recording_ac90a8_mean_0.010_range_0.500.wav\n"
+        )
+
+        def on_take_closed(take_id):
+            self.assertFalse(session._lock.locked())
+            closed.append((take_id, self.catalog.take(take_id)["wav_path"]))
+
+        session = self.session(
+            record_audio=True,
+            recording_seconds=90,
+            on_take_closed=on_take_closed,
+        )
+        completed = subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
+        with patch.object(geofence, "RECORD_AUDIO", True), patch.object(
+            geofence.subprocess, "run", return_value=completed
+        ), patch.object(geofence.threading, "Thread", ImmediateThread), patch(
+            "sys.stdout", StringIO()
+        ):
+            take_id = session.ingest(msg3())
+
+        self.assertEqual(
+            closed,
+            [(take_id, "recording_ac90a8_mean_0.010_range_0.500.wav")],
+        )
+
+    def test_reentry_notifies_for_replaced_open_take_outside_lock(self):
+        closed = []
+        session = None
+
+        def on_take_closed(take_id):
+            self.assertFalse(session._lock.locked())
+            closed.append(take_id)
+
+        session = self.session(on_take_closed=on_take_closed)
+        with patch("sys.stdout", StringIO()):
+            first = session.ingest(msg3())
+            session.ingest(msg3(alt=12000, lat=INSIDE_LAT, lon=INSIDE_LON))
+            second = session.ingest(msg3(alt=9000))
+
+        self.assertEqual(closed, [first])
+        self.assertEqual(session.open_takes["ac90a8"], second)
 
 
 class AircraftAndDerivedTests(SessionCase):

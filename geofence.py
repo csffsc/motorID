@@ -8,8 +8,11 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 
+from adsbdb import enabled as adsbdb_enabled
+from adsbdb_enrichment import AdsbdbEnricher
 from aircraft_json import aircraft_json_path, load_aircraft_object
 from audio_device import device_spec_from_cli_and_env
 from catalog import Catalog, audio_fields_from_stdout, resolve_db_path
@@ -124,6 +127,7 @@ class CaptureSession:
         fence_radius_km: float = None,
         altitude_breach_ft: int = None,
         recording_seconds: int = None,
+        on_take_closed: Callable[[int], None] | None = None,
     ):
         self.catalog = catalog
         self.ring = ring if ring is not None else SbsRing()
@@ -140,6 +144,7 @@ class CaptureSession:
         self.latched = set()
         self.open_takes = {}
         self.threads = []
+        self.on_take_closed = on_take_closed
         self._lock = threading.Lock()
 
     def ingest(self, raw: str, recv_at: str = None):
@@ -172,9 +177,10 @@ class CaptureSession:
                 self.latched.discard(icao24)
 
         take_id = None
+        closed_take_id = None
         with self._lock:
             if breach_edge:
-                self._close_unlocked(icao24)
+                closed_take_id = self._close_unlocked(icao24)
                 self.ring.push(icao24, record)
                 take_id = self._open_unlocked(icao24, recv_at)
             elif icao24 and icao24 in self.open_takes:
@@ -184,6 +190,7 @@ class CaptureSession:
             elif icao24:
                 self.ring.push(icao24, record)
 
+        self._notify_closed(closed_take_id)
         if breach_edge and take_id is not None:
             self._on_breach(icao24, flight, lat, lon, altitude, take_id)
         return take_id
@@ -193,10 +200,15 @@ class CaptureSession:
         with self._lock:
             if take_id is not None and self.open_takes.get(icao24) != take_id:
                 return
-            self._close_unlocked(icao24)
+            closed_take_id = self._close_unlocked(icao24)
+        self._notify_closed(closed_take_id)
 
-    def _close_unlocked(self, icao24: str) -> None:
-        self.open_takes.pop(icao24, None)
+    def _close_unlocked(self, icao24: str):
+        return self.open_takes.pop(icao24, None)
+
+    def _notify_closed(self, take_id) -> None:
+        if take_id is not None and self.on_take_closed is not None:
+            self.on_take_closed(int(take_id))
 
     def _open_unlocked(self, icao24: str, recv_at: str) -> int:
         pre_roll = self.ring.dump(icao24)
@@ -347,6 +359,7 @@ def monitor_network():
     faa_db = resolve_faa_db_path()
     catalog = Catalog(resolve_db_path(), faa_db_path=faa_db)
     sock = None
+    enricher = None
     try:
         try:
             json_path = aircraft_json_path()
@@ -358,11 +371,24 @@ def monitor_network():
         except OSError as exc:
             print(f"Type table unavailable ({exc}); derived make/model will be empty.")
             type_table = {}
+        on_take_closed = None
+        for take_id in catalog.non_icao_take_ids():
+            catalog.refresh_derived(take_id, type_table)
+        if adsbdb_enabled():
+            catalog.enqueue_missing_adsbdb()
+            enricher = AdsbdbEnricher(
+                catalog.path,
+                faa_db_path=faa_db,
+                type_table=type_table,
+            )
+            enricher.start()
+            on_take_closed = catalog.enqueue_adsbdb_for_take
         session = CaptureSession(
             catalog,
             aircraft_path=json_path,
             type_table=type_table,
             record_audio=RECORD_AUDIO,
+            on_take_closed=on_take_closed,
         )
 
         # Start dump1090 with network support
@@ -406,6 +432,8 @@ def monitor_network():
     finally:
         if sock is not None:
             sock.close()
+        if enricher is not None:
+            enricher.stop()
         catalog.close()
 
 if __name__ == "__main__":
