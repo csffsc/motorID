@@ -251,6 +251,10 @@ class Catalog:
             self._conn.close()
             self._conn = None
 
+    def rollback(self) -> None:
+        with self._lock:
+            self._conn.rollback()
+
     def migrate(self) -> None:
         with self._lock:
             self._conn.executescript(SCHEMA)

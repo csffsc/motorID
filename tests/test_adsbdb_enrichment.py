@@ -3,6 +3,8 @@
 import os
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
@@ -346,6 +348,29 @@ class AdsbdbEnricherTests(unittest.TestCase):
             self.catalog.next_adsbdb_job((NOW + timedelta(days=1)).isoformat())
         )
 
+    def test_real_locked_defer_rolls_back_before_retry_fetch(self):
+        self._take()
+        fetch_transactions = []
+        worker = None
+
+        def fetch(_hex_code):
+            fetch_transactions.append(worker._catalog._conn.in_transaction)
+            return None
+
+        worker = self._worker(fetch)
+        locker = sqlite3.connect(self.path, timeout=0.0)
+        locker.execute("BEGIN IMMEDIATE")
+        try:
+            self.assertTrue(worker.run_once())
+            transaction_after_lock = worker._catalog._conn.in_transaction
+        finally:
+            locker.rollback()
+            locker.close()
+
+        self.assertTrue(worker.run_once())
+        self.assertFalse(transaction_after_lock)
+        self.assertEqual(fetch_transactions, [False, False])
+
     def test_stale_job_is_deleted_without_fetch(self):
         take_id = self._take()
         self.catalog.upsert_derived(take_id, {"addr_non_icao": 1})
@@ -361,12 +386,20 @@ class AdsbdbEnricherTests(unittest.TestCase):
     def test_terminal_cache_is_applied_without_fetch(self):
         take_id = self._take()
         self.catalog.store_adsbdb_result("deadbe", HIT)
+        self.catalog._conn.execute(
+            "UPDATE adsbdb_cache SET fetched_at = 'original-fetch'"
+        )
+        self.catalog._conn.commit()
         worker = self._worker(
             lambda _hex_code: self.fail("cached job performed HTTP"),
         )
 
         self.assertTrue(worker.run_once())
         self.assertEqual(self.catalog.derived(take_id)["reg"], "N323EZ")
+        fetched_at = self.catalog._conn.execute(
+            "SELECT fetched_at FROM adsbdb_cache WHERE hex = 'deadbe'"
+        ).fetchone()[0]
+        self.assertEqual(fetched_at, "original-fetch")
         self.assertIsNone(
             self.catalog.next_adsbdb_job((NOW + timedelta(days=1)).isoformat())
         )
@@ -402,6 +435,32 @@ class AdsbdbEnricherTests(unittest.TestCase):
         self.assertIs(worker._thread, thread)
         self.assertFalse(thread.is_alive())
         self.assertEqual(len(calls), 2)
+
+    def test_stop_returns_within_timeout_while_worker_is_blocked(self):
+        worker = self._worker(
+            lambda _hex_code: self.fail("empty queue performed HTTP"),
+        )
+        entered = threading.Event()
+        release = threading.Event()
+
+        def blocked_run_once():
+            entered.set()
+            release.wait(timeout=1.0)
+            return False
+
+        with patch.object(worker, "run_once", side_effect=blocked_run_once):
+            worker.start()
+            self.assertTrue(entered.wait(timeout=1.0))
+            started = time.monotonic()
+            worker.stop(join_timeout=0.01)
+            elapsed = time.monotonic() - started
+
+            self.assertLess(elapsed, 0.2)
+            self.assertTrue(worker._thread.is_alive())
+            release.set()
+            worker._thread.join(timeout=1.0)
+
+        self.assertFalse(worker._thread.is_alive())
 
 
 if __name__ == "__main__":

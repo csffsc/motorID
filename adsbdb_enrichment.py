@@ -64,6 +64,7 @@ class AdsbdbEnricher:
         except sqlite3.OperationalError as exc:
             if not _is_busy(exc):
                 raise
+            self._catalog.rollback()
             LOGGER.debug("adsbdb database is busy; job remains queued")
             return True
 
@@ -84,8 +85,7 @@ class AdsbdbEnricher:
 
         cached = self._catalog.adsbdb_cached(hex_code)
         if cached is not None:
-            self._pending = (job, cached)
-            self._complete_pending()
+            self._refresh_and_delete(job)
             return True
 
         outcome = self._fetch(hex_code)
@@ -108,10 +108,14 @@ class AdsbdbEnricher:
         job, outcome = self._pending
         hex_code = job["hex"]
         self._catalog.store_adsbdb_result(hex_code, outcome)
+        self._refresh_and_delete(job)
+        self._pending = None
+
+    def _refresh_and_delete(self, job: dict) -> None:
+        hex_code = job["hex"]
         for take_id in self._catalog.take_ids_for_hex(hex_code):
             self._catalog.refresh_derived(take_id, self._type_table)
         self._catalog.delete_adsbdb_job(hex_code)
-        self._pending = None
 
     def start(self) -> None:
         if self._thread is not None:
