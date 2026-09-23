@@ -4,6 +4,7 @@
 import logging
 import math
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -363,17 +364,25 @@ def trigger_action(icao, flight, lat, lon, altitude, on_done=None, announce=True
     return audio_thread
 
 
-def monitor_network():
+def _sigterm_as_interrupt(_signum, _frame):
+    """systemctl stop sends SIGTERM. Treat it like Ctrl+C so cleanup runs."""
+    raise KeyboardInterrupt
+
+
+def monitor_network() -> int:
+    """Run until stopped. 0 is a clean stop; anything else asks systemd to restart."""
     faa_db = resolve_faa_db_path()
     catalog = Catalog(resolve_db_path(), faa_db_path=faa_db)
     sock = None
     enricher = None
+    exit_code = 0
     try:
         try:
             json_path = aircraft_json_path()
         except ValueError as exc:
             print(f"Error: {exc}")
-            return
+            exit_code = 1
+            return exit_code
         try:
             type_table = load_type_table()
         except OSError as exc:
@@ -430,6 +439,8 @@ def monitor_network():
         while True:
             data = sock.recv(1024).decode('utf-8', errors='ignore')
             if not data:
+                print("SBS stream closed.")
+                exit_code = 1
                 break
             buffer += data
 
@@ -442,14 +453,23 @@ def monitor_network():
 
     except KeyboardInterrupt:
         print("\nMonitoring stopped by user.")
+        exit_code = 0
     except Exception as e:
         print(f"Error in monitoring: {e}")
+        exit_code = 1
     finally:
         if sock is not None:
             sock.close()
         if enricher is not None:
             enricher.stop()
         catalog.close()
+    return exit_code
+
+
+def main() -> int:
+    signal.signal(signal.SIGTERM, _sigterm_as_interrupt)
+    return monitor_network()
+
 
 if __name__ == "__main__":
-    monitor_network()
+    raise SystemExit(main())

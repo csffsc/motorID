@@ -1,6 +1,7 @@
 """Durable adsbdb queue, cache primitives, and asynchronous worker."""
 
 import os
+import signal
 import sqlite3
 import tempfile
 import threading
@@ -591,7 +592,7 @@ class AdsbdbEnricherTests(unittest.TestCase):
 
 
 class MonitorLifecycleTests(unittest.TestCase):
-    def _run_monitor(self, adsbdb_is_enabled, worker_start_error=None):
+    def _run_monitor(self, adsbdb_is_enabled, worker_start_error=None, recv_error=None):
         events = []
         captured = {}
 
@@ -648,6 +649,8 @@ class MonitorLifecycleTests(unittest.TestCase):
                 events.append(("connect", address))
 
             def recv(self, _size):
+                if recv_error is not None:
+                    raise recv_error
                 return self._chunks.pop(0)
 
             def close(self):
@@ -676,7 +679,7 @@ class MonitorLifecycleTests(unittest.TestCase):
         ), patch(
             "sys.stdout", StringIO()
         ):
-            geofence.monitor_network()
+            captured["exit_code"] = geofence.monitor_network()
         return events, captured
 
     def test_disabled_repairs_non_icao_rows_without_recovery_or_worker(self):
@@ -718,6 +721,28 @@ class MonitorLifecycleTests(unittest.TestCase):
         self.assertIn(("connect", (geofence.DUMP1090_HOST, geofence.DUMP1090_PORT)), events)
         self.assertIn(("ingest", "line"), events)
         self.assertIsNone(captured.get("on_take_closed"))
+
+    def test_closed_stream_returns_failure_so_systemd_restarts(self):
+        _events, captured = self._run_monitor(False)
+        self.assertEqual(captured["exit_code"], 1)
+
+    def test_keyboard_interrupt_returns_success(self):
+        _events, captured = self._run_monitor(False, recv_error=KeyboardInterrupt)
+        self.assertEqual(captured["exit_code"], 0)
+
+    def test_main_maps_sigterm_to_a_clean_stop(self):
+        handlers = {}
+
+        def fake_signal(signum, handler):
+            handlers[signum] = handler
+
+        with patch.object(geofence.signal, "signal", fake_signal), patch.object(
+            geofence, "monitor_network", return_value=0
+        ):
+            self.assertEqual(geofence.main(), 0)
+        self.assertIs(handlers[signal.SIGTERM], geofence._sigterm_as_interrupt)
+        with self.assertRaises(KeyboardInterrupt):
+            geofence._sigterm_as_interrupt(signal.SIGTERM, None)
 
     def test_blocking_worker_fetch_does_not_delay_ingest_or_recorder_start(self):
         folder = tempfile.TemporaryDirectory()
