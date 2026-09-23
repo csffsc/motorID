@@ -599,6 +599,7 @@ class MigrateTests(unittest.TestCase):
                 "engine_horsepower",
                 "engine_thrust_lb",
                 "registry_hit",
+                "enthusiast_type",
             ):
                 self.assertIn(column, names)
             stored = catalog.derived(1)

@@ -79,7 +79,7 @@ def _summary(row: dict) -> dict:
     }
 
 
-def _detail(row: dict) -> dict:
+def _detail(row: dict, stcs=None) -> dict:
     body = _summary(row)
     body["callsign"] = row["callsign"]
     body["reg"] = row["reg"]
@@ -87,6 +87,8 @@ def _detail(row: dict) -> dict:
     body["has_snapshot"] = bool(row["has_snapshot"])
     body["note"] = row["note"]
     body["reviewed_at"] = row["reviewed_at"]
+    body["enthusiast_type"] = row.get("enthusiast_type")
+    body["stcs"] = [] if stcs is None else stcs
     return body
 
 
@@ -184,7 +186,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if row is None:
             self._json(404, {"error": "take not found"})
             return
-        self._json(200, _detail(row))
+        self._json(200, _detail(row, self.catalog.stcs_for_hex(row["icao24"])))
 
     def _sbs(self, take_id: int) -> None:
         if self.catalog.review_row(take_id) is None:

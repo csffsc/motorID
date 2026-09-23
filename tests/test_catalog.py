@@ -47,6 +47,7 @@ class CatalogSchemaTests(unittest.TestCase):
             [
                 "adsbdb_cache",
                 "aircraft_json_snapshots",
+                "airframe_stcs",
                 "derived",
                 "reviews",
                 "sbs_lines",

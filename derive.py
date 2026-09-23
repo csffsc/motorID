@@ -2,8 +2,9 @@
 
 Callsign comes from MSG,1 only. Make/model/submodel come from the type table
 keyed by aircraft.json `t`, unless an FAA registry record supplies MFR/MODEL
-and the N-number. icao_type stays the ADS-B type code. Nothing here rewrites
-the raw lines.
+and the N-number. icao_type stays the ADS-B type code. enthusiast_type starts
+null; the catalog fills it from a cached adsbdb type when that string adds a
+token the FAA model does not have. Nothing here rewrites the raw lines.
 """
 
 from __future__ import annotations
@@ -70,6 +71,7 @@ def build_derived(icao24: str, lines, snapshot, type_table: dict, registry=None)
         "addr_non_icao": _addr_non_icao(icao24, lines),
         "manufacturer": manufacturer,
         "model": model,
+        "enthusiast_type": None,
         "submodel": looked["submodel"],
         "lookup_hit": looked["hit"],
         "serial_number": None,

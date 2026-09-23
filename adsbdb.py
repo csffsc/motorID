@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -102,6 +103,31 @@ def fetch_aircraft(hex_code: str, timeout: float = _TIMEOUT_S, opener=None):
     return classify_response(status, body)
 
 
+def enthusiast_suffix(model, adsb_type):
+    """Extra token in the adsbdb type string, such as SL in A321 211SL.
+
+    Compares alphanumeric tokens to the FAA model. An empty model or an empty
+    type leaves the suffix null. Does not replace model and does not fetch.
+    """
+    faa = _tokens(model)
+    ads = _tokens(adsb_type)
+    if not faa or not ads:
+        return None
+    remaining = {}
+    for token in faa:
+        remaining[token] = remaining.get(token, 0) + 1
+    extra = []
+    for token in ads:
+        count = remaining.get(token, 0)
+        if count:
+            remaining[token] = count - 1
+            continue
+        extra.append(token)
+    if not extra:
+        return None
+    return " ".join(extra)
+
+
 def apply_aircraft(row: dict, aircraft: dict) -> dict:
     """Fill empty reg, and manufacturer / icao_type only when those are empty.
 
@@ -120,6 +146,16 @@ def apply_aircraft(row: dict, aircraft: dict) -> dict:
         if icao_type:
             row["icao_type"] = icao_type
     return row
+
+
+_TOKEN_RE = re.compile(r"[A-Z]+|\d+")
+
+
+def _tokens(value):
+    text = _clean(value)
+    if text is None:
+        return []
+    return _TOKEN_RE.findall(text.upper())
 
 
 def _clean(value):
