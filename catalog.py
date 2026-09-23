@@ -10,7 +10,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Optional
 
-from adsbdb import apply_aircraft, enabled as adsbdb_enabled, fetch_aircraft
+from adsbdb import apply_aircraft, enabled as adsbdb_enabled, enthusiast_suffix, fetch_aircraft
 from derive import build_derived
 from faa_registry import lookup as lookup_faa
 
@@ -67,7 +67,18 @@ CREATE TABLE IF NOT EXISTS derived (
     engine_type TEXT,
     engine_horsepower INTEGER,
     engine_thrust_lb INTEGER,
-    registry_hit INTEGER NOT NULL DEFAULT 0
+    registry_hit INTEGER NOT NULL DEFAULT 0,
+    enthusiast_type TEXT
+);
+
+CREATE TABLE IF NOT EXISTS airframe_stcs (
+    hex TEXT NOT NULL,
+    stc_number TEXT NOT NULL,
+    title TEXT,
+    holder TEXT,
+    source_name TEXT,
+    parsed_at TEXT NOT NULL,
+    PRIMARY KEY (hex, stc_number)
 );
 
 CREATE TABLE IF NOT EXISTS adsbdb_cache (
@@ -109,6 +120,7 @@ SELECT
     derived.engine_thrust_lb AS engine_thrust_lb,
     derived.engine_horsepower AS engine_horsepower,
     derived.registry_hit AS registry_hit,
+    derived.enthusiast_type AS enthusiast_type,
     reviews.verdict AS verdict,
     reviews.note AS note,
     reviews.reviewed_at AS reviewed_at,
@@ -140,6 +152,7 @@ _DERIVED_ADDITIONS = (
     ("engine_horsepower", "INTEGER"),
     ("engine_thrust_lb", "INTEGER"),
     ("registry_hit", "INTEGER NOT NULL DEFAULT 0"),
+    ("enthusiast_type", "TEXT"),
 )
 
 
@@ -296,8 +309,9 @@ class Catalog:
                     manufacturer, model, submodel, lookup_hit,
                     serial_number, year_mfr, n_engines, tc_data_sheet, tc_data_holder,
                     faa_status, engine_manufacturer, engine_model, engine_type,
-                    engine_horsepower, engine_thrust_lb, registry_hit
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    engine_horsepower, engine_thrust_lb, registry_hit,
+                    enthusiast_type
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(take_id) DO UPDATE SET
                     callsign=excluded.callsign,
                     reg=excluded.reg,
@@ -319,7 +333,8 @@ class Catalog:
                     engine_type=excluded.engine_type,
                     engine_horsepower=excluded.engine_horsepower,
                     engine_thrust_lb=excluded.engine_thrust_lb,
-                    registry_hit=excluded.registry_hit
+                    registry_hit=excluded.registry_hit,
+                    enthusiast_type=excluded.enthusiast_type
                 """,
                 (
                     take_id,
@@ -344,6 +359,7 @@ class Catalog:
                     row.get("engine_horsepower"),
                     row.get("engine_thrust_lb"),
                     1 if row.get("registry_hit") else 0,
+                    row.get("enthusiast_type"),
                 ),
             )
             self._conn.commit()
@@ -438,34 +454,38 @@ class Catalog:
         registry = None
         if self.faa_db_path:
             registry = lookup_faa(self.faa_db_path, take["icao24"])
+        faa_model = None if registry is None else registry.get("model")
         row = build_derived(take["icao24"], lines, snap, type_table, registry)
-        self._apply_adsbdb(take["icao24"], row, allow_network)
+        self._apply_adsbdb(take["icao24"], row, allow_network, faa_model)
         row["addr_non_icao"] = 1 if row.get("addr_non_icao") else 0
         row["lookup_hit"] = 1 if row.get("lookup_hit") else 0
         row["registry_hit"] = 1 if row.get("registry_hit") else 0
         return row
 
-    def _apply_adsbdb(self, icao24: str, row: dict, allow_network: bool) -> None:
+    def _apply_adsbdb(self, icao24: str, row: dict, allow_network: bool, faa_model) -> None:
         if not adsbdb_enabled():
-            return
-        if row.get("registry_hit") or row.get("reg"):
             return
         hex_code = str(icao24).strip().lower()
         if not hex_code:
             return
+        needs_identity = not row.get("registry_hit") and not row.get("reg")
         cached = self._adsbdb_cached(hex_code)
-        if cached is None:
+        if cached is None and needs_identity:
             if not allow_network:
                 return
             fetch = self.adsbdb_fetch if self.adsbdb_fetch is not None else fetch_aircraft
             outcome = fetch(hex_code)
-            if outcome is None:
-                return
+            if not isinstance(outcome, dict):
+                outcome = {"hit": False, "aircraft": None}
             self._adsbdb_store(hex_code, outcome)
             cached = outcome
+        if not isinstance(cached, dict):
+            return
         aircraft = cached.get("aircraft") if cached.get("hit") else None
-        if isinstance(aircraft, dict):
+        if needs_identity and isinstance(aircraft, dict):
             apply_aircraft(row, aircraft)
+        if isinstance(aircraft, dict):
+            row["enthusiast_type"] = enthusiast_suffix(faa_model, aircraft.get("type"))
 
     def _adsbdb_cached(self, hex_code: str):
         with self._lock:
@@ -499,6 +519,26 @@ class Catalog:
                 ),
             )
             self._conn.commit()
+
+    def stcs_for_hex(self, icao24: str):
+        """Installed STC numbers for this hex. Empty when none are stored."""
+        hex_code = str(icao24 or "").strip().lower()
+        if not hex_code:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT stc_number, title, holder
+                FROM airframe_stcs
+                WHERE hex = ?
+                ORDER BY stc_number
+                """,
+                (hex_code,),
+            ).fetchall()
+        return [
+            {"number": row["stc_number"], "title": row["title"], "holder": row["holder"]}
+            for row in rows
+        ]
 
     def derived(self, take_id: int):
         with self._lock:
