@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # dump10902/dump1090
 # ./dump1090 --interactive --net
+import logging
 import math
 import os
 import socket
@@ -22,6 +23,7 @@ from type_designator import load_type_table
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 AUDIORECORD_CMD = os.path.join(SCRIPT_DIR, "audiorecord_cmd.py")
+LOGGER = logging.getLogger(__name__)
 
 
 def _default_dump1090_host() -> str:
@@ -208,7 +210,13 @@ class CaptureSession:
 
     def _notify_closed(self, take_id) -> None:
         if take_id is not None and self.on_take_closed is not None:
-            self.on_take_closed(int(take_id))
+            try:
+                self.on_take_closed(int(take_id))
+            except Exception:
+                LOGGER.exception(
+                    "take-close notification failed for take %s",
+                    take_id,
+                )
 
     def _open_unlocked(self, icao24: str, recv_at: str) -> int:
         pre_roll = self.ring.dump(icao24)
@@ -375,14 +383,21 @@ def monitor_network():
         for take_id in catalog.non_icao_take_ids():
             catalog.refresh_derived(take_id, type_table)
         if adsbdb_enabled():
-            catalog.enqueue_missing_adsbdb()
-            enricher = AdsbdbEnricher(
-                catalog.path,
-                faa_db_path=faa_db,
-                type_table=type_table,
-            )
-            enricher.start()
-            on_take_closed = catalog.enqueue_adsbdb_for_take
+            try:
+                candidate = AdsbdbEnricher(
+                    catalog.path,
+                    faa_db_path=faa_db,
+                    type_table=type_table,
+                )
+                candidate.start()
+            except Exception as exc:
+                print(
+                    f"adsbdb enrichment unavailable ({exc}); "
+                    "recording continues."
+                )
+            else:
+                enricher = candidate
+                on_take_closed = enricher.notify_take_closed
         session = CaptureSession(
             catalog,
             aircraft_path=json_path,

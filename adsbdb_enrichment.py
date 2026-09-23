@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import queue
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
@@ -46,17 +47,21 @@ class AdsbdbEnricher:
         fetch=fetch_aircraft,
         clock=utc_now,
     ) -> None:
-        self._catalog = Catalog(
-            db_path,
-            faa_db_path=faa_db_path,
-            sqlite_timeout=0.0,
-        )
+        self._db_path = db_path
+        self._faa_db_path = faa_db_path
+        self._catalog = None
         self._type_table = type_table
         self._fetch = fetch
         self._clock = clock
         self._pending = None
+        self._notifications = queue.SimpleQueue()
+        self._pending_take_id = None
+        self._recovery_pending = True
         self._stop = threading.Event()
         self._thread = None
+
+    def notify_take_closed(self, take_id: int) -> None:
+        self._notifications.put(int(take_id))
 
     def run_once(self) -> bool:
         try:
@@ -64,26 +69,46 @@ class AdsbdbEnricher:
         except sqlite3.OperationalError as exc:
             if not _is_busy(exc):
                 raise
-            self._catalog.rollback()
+            if self._catalog is not None:
+                self._catalog.rollback()
             LOGGER.debug("adsbdb database is busy; job remains queued")
             return True
 
     def _run_once(self) -> bool:
+        catalog = self._ensure_catalog()
+        if self._recovery_pending:
+            catalog.enqueue_missing_adsbdb()
+            self._recovery_pending = False
+
+        notification_processed = False
+        if self._pending_take_id is None:
+            try:
+                self._pending_take_id = self._notifications.get_nowait()
+            except queue.Empty:
+                pass
+        if self._pending_take_id is not None:
+            catalog.enqueue_adsbdb_for_take(
+                self._pending_take_id,
+                self._clock().isoformat(),
+            )
+            self._pending_take_id = None
+            notification_processed = True
+
         if self._pending is not None:
             self._complete_pending()
             return True
 
         now = self._clock()
-        job = self._catalog.next_adsbdb_job(now.isoformat())
+        job = catalog.next_adsbdb_job(now.isoformat())
         if job is None:
-            return False
+            return notification_processed
 
         hex_code = job["hex"]
-        if not self._catalog.has_real_icao_take(hex_code):
-            self._catalog.delete_adsbdb_job(hex_code)
+        if not catalog.has_real_icao_take(hex_code):
+            catalog.delete_adsbdb_job(hex_code)
             return True
 
-        cached = self._catalog.adsbdb_cached(hex_code)
+        cached = catalog.adsbdb_cached(hex_code)
         if cached is not None:
             self._refresh_and_delete(job)
             return True
@@ -92,7 +117,7 @@ class AdsbdbEnricher:
         if outcome is None:
             attempts = int(job["attempts"]) + 1
             retry_at = now + timedelta(seconds=retry_delay(attempts))
-            self._catalog.defer_adsbdb_job(
+            catalog.defer_adsbdb_job(
                 hex_code,
                 attempts=attempts,
                 next_attempt_at=retry_at.isoformat(),
@@ -103,6 +128,15 @@ class AdsbdbEnricher:
         self._pending = (job, outcome)
         self._complete_pending()
         return True
+
+    def _ensure_catalog(self) -> Catalog:
+        if self._catalog is None:
+            self._catalog = Catalog(
+                self._db_path,
+                faa_db_path=self._faa_db_path,
+                sqlite_timeout=0.0,
+            )
+        return self._catalog
 
     def _complete_pending(self) -> None:
         job, outcome = self._pending
@@ -120,12 +154,13 @@ class AdsbdbEnricher:
     def start(self) -> None:
         if self._thread is not None:
             return
-        self._thread = threading.Thread(
+        thread = threading.Thread(
             target=self._run,
             name="adsbdb-enricher",
             daemon=True,
         )
-        self._thread.start()
+        thread.start()
+        self._thread = thread
 
     def stop(self, join_timeout: float = 0.25) -> None:
         self._stop.set()

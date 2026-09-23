@@ -198,7 +198,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "take not found"})
             return
         stcs = []
-        if not row["addr_non_icao"]:
+        if row["addr_non_icao"] == 0:
             stcs = self.catalog.stcs_for_hex(row["icao24"])
         self._json(200, _detail(row, stcs))
 

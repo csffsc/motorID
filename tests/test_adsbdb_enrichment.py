@@ -200,7 +200,8 @@ class AdsbdbEnricherTests(unittest.TestCase):
     def tearDown(self):
         for worker in self.workers:
             worker.stop(join_timeout=1.0)
-            worker._catalog.close()
+            if worker._catalog is not None:
+                worker._catalog.close()
         self.catalog.close()
         self._dir.cleanup()
         if self._old_adsbdb is None:
@@ -246,12 +247,12 @@ class AdsbdbEnricherTests(unittest.TestCase):
             return HIT
 
         worker = self._worker(fetch)
+
+        self.assertTrue(worker.run_once())
         busy_timeout = worker._catalog._conn.execute(
             "PRAGMA busy_timeout"
         ).fetchone()[0]
-
         self.assertEqual(busy_timeout, 0)
-        self.assertTrue(worker.run_once())
         self.assertEqual(fetched, ["deadbe"])
         self.assertEqual(self.catalog.adsbdb_cached("deadbe"), HIT)
         self.assertEqual(self.catalog.derived(take_id)["reg"], "N323EZ")
@@ -325,11 +326,12 @@ class AdsbdbEnricherTests(unittest.TestCase):
         )
 
     def test_locked_terminal_write_preserves_job_and_reuses_outcome(self):
-        self._take()
         fetched = []
         worker = self._worker(
             lambda hex_code: fetched.append(hex_code) or HIT,
         )
+        self.assertFalse(worker.run_once())
+        self._take()
 
         with patch.object(
             worker._catalog,
@@ -352,7 +354,6 @@ class AdsbdbEnricherTests(unittest.TestCase):
         )
 
     def test_real_locked_defer_rolls_back_before_retry_fetch(self):
-        self._take()
         fetch_transactions = []
         worker = None
 
@@ -361,6 +362,8 @@ class AdsbdbEnricherTests(unittest.TestCase):
             return None
 
         worker = self._worker(fetch)
+        self.assertFalse(worker.run_once())
+        self._take()
         locker = sqlite3.connect(self.path, timeout=0.0)
         locker.execute("BEGIN IMMEDIATE")
         try:
@@ -412,6 +415,127 @@ class AdsbdbEnricherTests(unittest.TestCase):
             lambda _hex_code: self.fail("empty queue performed HTTP"),
         )
         self.assertFalse(worker.run_once())
+
+    def test_closed_take_notification_is_persisted_and_processed_by_worker(self):
+        worker = self._worker(
+            lambda hex_code: HIT if hex_code == "deadbe" else None,
+        )
+        self.assertFalse(worker.run_once())
+        take_id = self.catalog.open_take("deadbe", "t", 4.0, 10000)
+        self.catalog.upsert_derived(take_id, {"addr_non_icao": 0})
+
+        worker.notify_take_closed(take_id)
+
+        self.assertTrue(worker.run_once())
+        self.assertEqual(self.catalog.adsbdb_cached("deadbe"), HIT)
+
+    def test_catalog_initialization_failure_is_lazy_and_retried_by_worker(self):
+        attempts = []
+        opened = threading.Event()
+        real_catalog = Catalog
+
+        def flaky_catalog(*args, **kwargs):
+            attempts.append(None)
+            if len(attempts) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            catalog = real_catalog(*args, **kwargs)
+            opened.set()
+            return catalog
+
+        with patch("adsbdb_enrichment.Catalog", side_effect=flaky_catalog):
+            worker = AdsbdbEnricher(
+                self.path,
+                faa_db_path=None,
+                type_table={},
+                fetch=lambda _hex_code: None,
+            )
+            self.workers.append(worker)
+            worker.start()
+            self.assertTrue(opened.wait(timeout=1.0))
+
+        self.assertGreaterEqual(len(attempts), 2)
+
+    def test_startup_recovery_failure_is_retried_by_worker(self):
+        worker_catalog = Catalog(self.path, sqlite_timeout=0.0)
+        recovered = threading.Event()
+        recovery_calls = []
+        real_recovery = worker_catalog.enqueue_missing_adsbdb
+
+        def flaky_recovery():
+            recovery_calls.append(None)
+            if len(recovery_calls) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            result = real_recovery()
+            recovered.set()
+            return result
+
+        worker_catalog.enqueue_missing_adsbdb = flaky_recovery
+        with patch("adsbdb_enrichment.Catalog", return_value=worker_catalog):
+            worker = AdsbdbEnricher(
+                self.path,
+                faa_db_path=None,
+                type_table={},
+                fetch=lambda _hex_code: None,
+            )
+            self.workers.append(worker)
+            worker.start()
+            self.assertTrue(recovered.wait(timeout=1.0))
+
+        self.assertEqual(len(recovery_calls), 2)
+
+    def test_busy_enrichment_persistence_does_not_delay_capture_or_audio(self):
+        worker = self._worker(lambda _hex_code: HIT)
+        self.assertFalse(worker.run_once())
+        recorder_starts = []
+        session = geofence.CaptureSession(
+            self.catalog,
+            type_table={},
+            record_audio=True,
+            on_take_closed=worker.notify_take_closed,
+        )
+        with patch.object(
+            geofence,
+            "trigger_action",
+            side_effect=lambda *args, **kwargs: recorder_starts.append(args[0]),
+        ), patch("sys.stdout", StringIO()):
+            first = session.ingest(msg3())
+            session.close_take("ac90a8", first)
+            recorder_starts.clear()
+
+            persistence_entered = threading.Event()
+            release_persistence = threading.Event()
+
+            def locked_enqueue(_take_id, _requested_at):
+                persistence_entered.set()
+                release_persistence.wait(timeout=1.0)
+                raise sqlite3.OperationalError("database is locked")
+
+            with patch.object(
+                worker._catalog,
+                "enqueue_adsbdb_for_take",
+                side_effect=locked_enqueue,
+            ):
+                persistence = threading.Thread(target=worker.run_once)
+                persistence.start()
+                self.assertTrue(persistence_entered.wait(timeout=1.0))
+                second = session.ingest(
+                    msg3(
+                        icao="A12F75",
+                        alt=5000,
+                        lat=geofence.FENCE_CENTER_LAT,
+                        lon=geofence.FENCE_CENTER_LON,
+                    )
+                )
+                self.assertIsNotNone(second)
+                self.assertEqual(recorder_starts, ["a12f75"])
+                self.assertEqual(self.catalog.take_count(), 2)
+                self.assertFalse(release_persistence.is_set())
+                release_persistence.set()
+                persistence.join(timeout=1.0)
+                self.assertFalse(persistence.is_alive())
+
+        self.assertTrue(worker.run_once())
+        self.assertEqual(self.catalog.adsbdb_cached("ac90a8"), HIT)
 
     def test_daemon_start_is_idempotent_and_loop_continues_after_exception(self):
         worker = self._worker(
@@ -467,7 +591,7 @@ class AdsbdbEnricherTests(unittest.TestCase):
 
 
 class MonitorLifecycleTests(unittest.TestCase):
-    def _run_monitor(self, adsbdb_is_enabled):
+    def _run_monitor(self, adsbdb_is_enabled, worker_start_error=None):
         events = []
         captured = {}
 
@@ -496,9 +620,14 @@ class MonitorLifecycleTests(unittest.TestCase):
 
             def start(self):
                 events.append("worker-start")
+                if worker_start_error is not None:
+                    raise worker_start_error
 
             def stop(self):
                 events.append("worker-stop")
+
+            def notify_take_closed(self, take_id):
+                events.append(("worker-notify", take_id))
 
         class FakeSession:
             def __init__(self, catalog, **kwargs):
@@ -559,21 +688,36 @@ class MonitorLifecycleTests(unittest.TestCase):
         ])
         self.assertIsNone(captured["on_take_closed"])
         self.assertNotIn("enqueue-missing", events)
+        self.assertNotIn(
+            ("worker-init", "catalog.sqlite", "faa.sqlite", {"B738": {}}),
+            events,
+        )
         self.assertNotIn("worker-start", events)
         self.assertNotIn("worker-stop", events)
         self.assertLess(events.index(("refresh", 17, {"B738": {}})), events.index("session-init"))
 
-    def test_enabled_recovers_starts_enqueues_closed_takes_and_stops(self):
+    def test_enabled_starts_notifies_closed_takes_and_stops(self):
         events, captured = self._run_monitor(True)
 
         self.assertIsNotNone(captured["on_take_closed"])
-        self.assertEqual(events.count("enqueue-missing"), 1)
+        self.assertNotIn("enqueue-missing", events)
         self.assertEqual(events.count("worker-start"), 1)
-        self.assertEqual(events.count(("enqueue-take", 42)), 1)
+        self.assertEqual(events.count(("worker-notify", 42)), 1)
+        self.assertNotIn(("enqueue-take", 42), events)
         self.assertEqual(events.count("worker-stop"), 1)
-        self.assertLess(events.index(("refresh", 17, {"B738": {}})), events.index("enqueue-missing"))
-        self.assertLess(events.index("enqueue-missing"), events.index("worker-start"))
+        self.assertLess(events.index(("refresh", 17, {"B738": {}})), events.index("worker-start"))
         self.assertLess(events.index("worker-stop"), events.index("catalog-close"))
+
+    def test_worker_start_failure_does_not_stop_socket_capture(self):
+        events, captured = self._run_monitor(
+            True,
+            worker_start_error=RuntimeError("thread unavailable"),
+        )
+
+        self.assertIn("worker-start", events)
+        self.assertIn(("connect", (geofence.DUMP1090_HOST, geofence.DUMP1090_PORT)), events)
+        self.assertIn(("ingest", "line"), events)
+        self.assertIsNone(captured.get("on_take_closed"))
 
     def test_blocking_worker_fetch_does_not_delay_ingest_or_recorder_start(self):
         folder = tempfile.TemporaryDirectory()
@@ -618,6 +762,8 @@ class MonitorLifecycleTests(unittest.TestCase):
 
             def recv(self, _size):
                 if self._chunks:
+                    if len(self._chunks) == 2:
+                        fetch_entered.wait(timeout=1.0)
                     return self._chunks.pop(0)
                 return b""
 
@@ -669,7 +815,8 @@ class MonitorLifecycleTests(unittest.TestCase):
             for worker in workers:
                 if worker._thread is not None:
                     worker._thread.join(timeout=1.0)
-                worker._catalog.close()
+                if worker._catalog is not None:
+                    worker._catalog.close()
             folder.cleanup()
 
 

@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -284,6 +285,46 @@ class CloseCallbackTests(SessionCase):
 
         self.assertEqual(closed, [first])
         self.assertEqual(session.open_takes["ac90a8"], second)
+
+    def test_busy_close_notification_does_not_abort_reentry_or_recorder(self):
+        recorder_starts = []
+
+        def locked_callback(_take_id):
+            raise sqlite3.OperationalError("database is locked")
+
+        session = self.session(
+            record_audio=True,
+            on_take_closed=locked_callback,
+        )
+        with self.assertLogs("geofence", level="ERROR"), patch.object(
+            geofence,
+            "trigger_action",
+            side_effect=lambda *args, **kwargs: recorder_starts.append(args[0]),
+        ), patch("sys.stdout", StringIO()):
+            first = session.ingest(msg3())
+            session.ingest(
+                msg3(alt=12000, lat=INSIDE_LAT, lon=INSIDE_LON)
+            )
+            recorder_starts.clear()
+            second = session.ingest(msg3(alt=9000))
+
+        self.assertNotEqual(first, second)
+        self.assertEqual(recorder_starts, ["ac90a8"])
+        self.assertEqual(session.open_takes["ac90a8"], second)
+
+    def test_unexpected_close_notification_error_does_not_escape(self):
+        def broken_callback(_take_id):
+            raise RuntimeError("notification failed")
+
+        session = self.session(on_take_closed=broken_callback)
+        with self.assertLogs("geofence", level="ERROR"), patch(
+            "sys.stdout",
+            StringIO(),
+        ):
+            take_id = session.ingest(msg3())
+            session.close_take("ac90a8", take_id)
+
+        self.assertNotIn("ac90a8", session.open_takes)
 
 
 class AircraftAndDerivedTests(SessionCase):
