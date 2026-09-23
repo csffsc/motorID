@@ -352,6 +352,9 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("function isChartTile", text)
         self.assertIn("0xff", text)
         self.assertIn("0xd8", text)
+        self.assertIn('id="filter-dialog"', text)
+        self.assertIn("Filter recordings", text)
+        self.assertIn("function matchesFilter", text)
 
 
 if __name__ == "__main__":

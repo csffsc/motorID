@@ -102,6 +102,7 @@ SELECT
     takes.started_at AS started_at,
     takes.icao24 AS icao24,
     takes.wav_path AS wav_path,
+    takes.audio_duration_s AS audio_duration_s,
     takes.audio_mean AS audio_mean,
     takes.audio_range AS audio_range,
     derived.manufacturer AS manufacturer,
