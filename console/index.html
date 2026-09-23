@@ -259,7 +259,13 @@ function renderDetail() {
     return;
   }
   title.textContent = detail.icao24 + " · " + takeLabel(detail);
-  const bits = [detail.callsign, detail.reg, detail.started_at].filter(Boolean);
+  const bits = [
+    detail.callsign,
+    detail.engine_manufacturer,
+    detail.engine_model,
+    detail.reg,
+    detail.started_at
+  ].filter(Boolean);
   meta.textContent = bits.join(" · ");
   note.textContent = detail.note || "";
   player.src = "/takes/" + detail.id + "/play";

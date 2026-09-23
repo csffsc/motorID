@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from aircraft_json import aircraft_json_path, load_aircraft_object
 from audio_device import device_spec_from_cli_and_env
 from catalog import Catalog, audio_fields_from_stdout, resolve_db_path
+from faa_registry import resolve_faa_db_path
 from sbs import SbsRing, extract_icao, line_record
 from type_designator import load_type_table
 
@@ -343,7 +344,8 @@ def trigger_action(icao, flight, lat, lon, altitude, on_done=None, announce=True
 
 
 def monitor_network():
-    catalog = Catalog(resolve_db_path())
+    faa_db = resolve_faa_db_path()
+    catalog = Catalog(resolve_db_path(), faa_db_path=faa_db)
     sock = None
     try:
         try:
@@ -368,6 +370,10 @@ def monitor_network():
         print(f"Connecting to {DUMP1090_HOST}:{DUMP1090_PORT}")
         print(f"Fence: {FENCE_RADIUS_KM} km, ≤ {ALTITUDE_BREACH_FT} ft")
         print(f"Catalog: {catalog.path}")
+        if os.path.isfile(faa_db):
+            print(f"FAA index: {faa_db}")
+        else:
+            print(f"FAA index: none at {faa_db} (recording continues)")
         print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}")
         device = audio_device_arg()
         if device:

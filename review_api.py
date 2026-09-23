@@ -65,6 +65,16 @@ def _summary(row: dict) -> dict:
         "model": row["model"],
         "submodel": row["submodel"],
         "icao_type": row["icao_type"],
+        "reg": row["reg"],
+        "serial_number": row["serial_number"],
+        "n_engines": row["n_engines"],
+        "tc_data_sheet": row["tc_data_sheet"],
+        "engine_manufacturer": row["engine_manufacturer"],
+        "engine_model": row["engine_model"],
+        "engine_type": row["engine_type"],
+        "engine_thrust_lb": row["engine_thrust_lb"],
+        "engine_horsepower": row["engine_horsepower"],
+        "registry_hit": bool(row["registry_hit"]),
         "verdict": row["verdict"],
     }
 

@@ -7,9 +7,12 @@ import os
 import re
 import sqlite3
 import threading
+from datetime import datetime, timezone
 from typing import Optional
 
+from adsbdb import apply_aircraft, enabled as adsbdb_enabled, fetch_aircraft
 from derive import build_derived
+from faa_registry import lookup as lookup_faa
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS takes (
@@ -52,7 +55,26 @@ CREATE TABLE IF NOT EXISTS derived (
     manufacturer TEXT,
     model TEXT,
     submodel TEXT,
-    lookup_hit INTEGER NOT NULL
+    lookup_hit INTEGER NOT NULL,
+    serial_number TEXT,
+    year_mfr TEXT,
+    n_engines INTEGER,
+    tc_data_sheet TEXT,
+    tc_data_holder TEXT,
+    faa_status TEXT,
+    engine_manufacturer TEXT,
+    engine_model TEXT,
+    engine_type TEXT,
+    engine_horsepower INTEGER,
+    engine_thrust_lb INTEGER,
+    registry_hit INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS adsbdb_cache (
+    hex TEXT PRIMARY KEY,
+    hit INTEGER NOT NULL,
+    aircraft_json TEXT,
+    fetched_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS reviews (
@@ -78,6 +100,15 @@ SELECT
     derived.callsign AS callsign,
     derived.reg AS reg,
     derived.lookup_hit AS lookup_hit,
+    derived.serial_number AS serial_number,
+    derived.n_engines AS n_engines,
+    derived.tc_data_sheet AS tc_data_sheet,
+    derived.engine_manufacturer AS engine_manufacturer,
+    derived.engine_model AS engine_model,
+    derived.engine_type AS engine_type,
+    derived.engine_thrust_lb AS engine_thrust_lb,
+    derived.engine_horsepower AS engine_horsepower,
+    derived.registry_hit AS registry_hit,
     reviews.verdict AS verdict,
     reviews.note AS note,
     reviews.reviewed_at AS reviewed_at,
@@ -93,6 +124,23 @@ LEFT JOIN reviews ON reviews.take_id = takes.id
 _SAVED_RE = re.compile(r"saved to\s+(\S+)")
 _MEAN_RE = re.compile(r"_mean_([+-]?\d+(?:\.\d+)?)_range_([+-]?\d+(?:\.\d+)?)")
 _FS_RE = re.compile(r"at\s+(\d+)\s+Hz")
+
+# CREATE TABLE IF NOT EXISTS will not add these to a database that already
+# has derived. migrate() ALTERs when a name is missing.
+_DERIVED_ADDITIONS = (
+    ("serial_number", "TEXT"),
+    ("year_mfr", "TEXT"),
+    ("n_engines", "INTEGER"),
+    ("tc_data_sheet", "TEXT"),
+    ("tc_data_holder", "TEXT"),
+    ("faa_status", "TEXT"),
+    ("engine_manufacturer", "TEXT"),
+    ("engine_model", "TEXT"),
+    ("engine_type", "TEXT"),
+    ("engine_horsepower", "INTEGER"),
+    ("engine_thrust_lb", "INTEGER"),
+    ("registry_hit", "INTEGER NOT NULL DEFAULT 0"),
+)
 
 
 def resolve_db_path(environ=None, cwd=None) -> str:
@@ -142,8 +190,10 @@ def audio_fields_from_stdout(stdout: str, device: Optional[str], duration_s):
 
 
 class Catalog:
-    def __init__(self, path: str):
+    def __init__(self, path: str, faa_db_path: str | None = None):
         self.path = path
+        self.faa_db_path = faa_db_path
+        self.adsbdb_fetch = None
         parent = os.path.dirname(os.path.abspath(path))
         if parent:
             os.makedirs(parent, exist_ok=True)
@@ -164,6 +214,10 @@ class Catalog:
     def migrate(self) -> None:
         with self._lock:
             self._conn.executescript(SCHEMA)
+            existing = {row[1] for row in self._conn.execute("PRAGMA table_info(derived)")}
+            for name, decl in _DERIVED_ADDITIONS:
+                if name not in existing:
+                    self._conn.execute(f"ALTER TABLE derived ADD COLUMN {name} {decl}")
             self._conn.commit()
 
     def journal_mode(self) -> str:
@@ -239,8 +293,11 @@ class Catalog:
                 """
                 INSERT INTO derived (
                     take_id, callsign, reg, icao_type, category, addr_non_icao,
-                    manufacturer, model, submodel, lookup_hit
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    manufacturer, model, submodel, lookup_hit,
+                    serial_number, year_mfr, n_engines, tc_data_sheet, tc_data_holder,
+                    faa_status, engine_manufacturer, engine_model, engine_type,
+                    engine_horsepower, engine_thrust_lb, registry_hit
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(take_id) DO UPDATE SET
                     callsign=excluded.callsign,
                     reg=excluded.reg,
@@ -250,7 +307,19 @@ class Catalog:
                     manufacturer=excluded.manufacturer,
                     model=excluded.model,
                     submodel=excluded.submodel,
-                    lookup_hit=excluded.lookup_hit
+                    lookup_hit=excluded.lookup_hit,
+                    serial_number=excluded.serial_number,
+                    year_mfr=excluded.year_mfr,
+                    n_engines=excluded.n_engines,
+                    tc_data_sheet=excluded.tc_data_sheet,
+                    tc_data_holder=excluded.tc_data_holder,
+                    faa_status=excluded.faa_status,
+                    engine_manufacturer=excluded.engine_manufacturer,
+                    engine_model=excluded.engine_model,
+                    engine_type=excluded.engine_type,
+                    engine_horsepower=excluded.engine_horsepower,
+                    engine_thrust_lb=excluded.engine_thrust_lb,
+                    registry_hit=excluded.registry_hit
                 """,
                 (
                     take_id,
@@ -263,6 +332,18 @@ class Catalog:
                     row.get("model"),
                     row.get("submodel"),
                     1 if row.get("lookup_hit") else 0,
+                    row.get("serial_number"),
+                    row.get("year_mfr"),
+                    row.get("n_engines"),
+                    row.get("tc_data_sheet"),
+                    row.get("tc_data_holder"),
+                    row.get("faa_status"),
+                    row.get("engine_manufacturer"),
+                    row.get("engine_model"),
+                    row.get("engine_type"),
+                    row.get("engine_horsepower"),
+                    row.get("engine_thrust_lb"),
+                    1 if row.get("registry_hit") else 0,
                 ),
             )
             self._conn.commit()
@@ -343,18 +424,81 @@ class Catalog:
 
     def recompute_derived(self, take_id: int, type_table: dict) -> dict:
         """Pure join of the rows already stored. Does not write."""
+        return self._compose_derived(take_id, type_table, allow_network=False)
+
+    def refresh_derived(self, take_id: int, type_table: dict) -> dict:
+        row = self._compose_derived(take_id, type_table, allow_network=True)
+        self.upsert_derived(take_id, row)
+        return row
+
+    def _compose_derived(self, take_id: int, type_table: dict, allow_network: bool) -> dict:
         take = self.take(take_id)
         lines = self.sbs_lines(take_id)
         snap = self.snapshot(take_id)
-        row = build_derived(take["icao24"], lines, snap, type_table)
+        registry = None
+        if self.faa_db_path:
+            registry = lookup_faa(self.faa_db_path, take["icao24"])
+        row = build_derived(take["icao24"], lines, snap, type_table, registry)
+        self._apply_adsbdb(take["icao24"], row, allow_network)
         row["addr_non_icao"] = 1 if row.get("addr_non_icao") else 0
         row["lookup_hit"] = 1 if row.get("lookup_hit") else 0
+        row["registry_hit"] = 1 if row.get("registry_hit") else 0
         return row
 
-    def refresh_derived(self, take_id: int, type_table: dict) -> dict:
-        row = self.recompute_derived(take_id, type_table)
-        self.upsert_derived(take_id, row)
-        return row
+    def _apply_adsbdb(self, icao24: str, row: dict, allow_network: bool) -> None:
+        if not adsbdb_enabled():
+            return
+        if row.get("registry_hit") or row.get("reg"):
+            return
+        hex_code = str(icao24).strip().lower()
+        if not hex_code:
+            return
+        cached = self._adsbdb_cached(hex_code)
+        if cached is None:
+            if not allow_network:
+                return
+            fetch = self.adsbdb_fetch if self.adsbdb_fetch is not None else fetch_aircraft
+            outcome = fetch(hex_code)
+            if outcome is None:
+                return
+            self._adsbdb_store(hex_code, outcome)
+            cached = outcome
+        aircraft = cached.get("aircraft") if cached.get("hit") else None
+        if isinstance(aircraft, dict):
+            apply_aircraft(row, aircraft)
+
+    def _adsbdb_cached(self, hex_code: str):
+        with self._lock:
+            found = self._conn.execute(
+                "SELECT hit, aircraft_json FROM adsbdb_cache WHERE hex = ?",
+                (hex_code,),
+            ).fetchone()
+        if found is None:
+            return None
+        aircraft = None if found["aircraft_json"] is None else json.loads(found["aircraft_json"])
+        return {"hit": bool(found["hit"]), "aircraft": aircraft}
+
+    def _adsbdb_store(self, hex_code: str, outcome: dict) -> None:
+        aircraft = outcome.get("aircraft") if outcome.get("hit") else None
+        payload = None if aircraft is None else json.dumps(aircraft, sort_keys=True)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO adsbdb_cache (hex, hit, aircraft_json, fetched_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(hex) DO UPDATE SET
+                    hit=excluded.hit,
+                    aircraft_json=excluded.aircraft_json,
+                    fetched_at=excluded.fetched_at
+                """,
+                (
+                    hex_code,
+                    1 if outcome.get("hit") else 0,
+                    payload,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            self._conn.commit()
 
     def derived(self, take_id: int):
         with self._lock:

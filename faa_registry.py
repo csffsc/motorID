@@ -1,0 +1,358 @@
+"""Offline FAA releasable-aircraft index. Hex is the key.
+
+Build reads MASTER.txt, ACFTREF.txt, and ENGINE.txt out of the nightly zip.
+It does not download that zip, and it does not read DOCINDEX.txt as the
+installed motor. A missing index file is a lookup miss, not an error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import io
+import os
+import sqlite3
+import sys
+import zipfile
+
+_MASTER = "MASTER.txt"
+_ACFTREF = "ACFTREF.txt"
+_ENGINE = "ENGINE.txt"
+
+_MASTER_FIELDS = (
+    "N-NUMBER",
+    "SERIAL NUMBER",
+    "MFR MDL CODE",
+    "ENG MFR MDL",
+    "YEAR MFR",
+    "STATUS CODE",
+    "MODE S CODE HEX",
+)
+_ACFTREF_FIELDS = (
+    "CODE",
+    "MFR",
+    "MODEL",
+    "NO-ENG",
+    "NO-SEATS",
+    "AC-WEIGHT",
+    "TC-DATA-SHEET",
+    "TC-DATA-HOLDER",
+)
+_ENGINE_FIELDS = ("CODE", "MFR", "MODEL", "TYPE", "HORSEPOWER", "THRUST")
+
+# ardata.pdf ENGINE.TYPE. The set is exactly these codes; anything else keeps
+# the raw code and is not given a made-up name.
+_ENGINE_TYPE_LABELS = {
+    "1": "reciprocating",
+    "2": "turbo-prop",
+    "3": "turbo-shaft",
+    "4": "turbo-jet",
+    "5": "turbo-fan",
+    "6": "ramjet",
+    "7": "2 cycle",
+    "8": "4 cycle",
+    "9": "unknown",
+    "10": "electric",
+    "11": "rotary",
+}
+_HP_TYPES = frozenset({"1", "2", "3", "7", "8"})
+_THRUST_TYPES = frozenset({"4", "5", "6"})
+
+if set(_ENGINE_TYPE_LABELS) != {str(code) for code in range(1, 12)}:
+    raise RuntimeError("ENGINE.TYPE map must be exactly ardata.pdf codes 1-11")
+
+_SCHEMA = """
+CREATE TABLE faa_aircraft (
+    mode_s_hex TEXT PRIMARY KEY,
+    n_number TEXT,
+    serial_number TEXT,
+    mfr_mdl_code TEXT,
+    eng_mfr_mdl TEXT,
+    year_mfr TEXT,
+    status_code TEXT,
+    mfr TEXT,
+    model TEXT,
+    no_eng INTEGER,
+    no_seats INTEGER,
+    ac_weight TEXT,
+    tc_data_sheet TEXT,
+    tc_data_holder TEXT,
+    engine_mfr TEXT,
+    engine_model TEXT,
+    engine_type_code TEXT,
+    horsepower INTEGER,
+    thrust_lb INTEGER
+)
+"""
+
+_INSERT = """
+INSERT INTO faa_aircraft (
+    mode_s_hex, n_number, serial_number, mfr_mdl_code, eng_mfr_mdl, year_mfr,
+    status_code, mfr, model, no_eng, no_seats, ac_weight, tc_data_sheet,
+    tc_data_holder, engine_mfr, engine_model, engine_type_code, horsepower,
+    thrust_lb
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
+def resolve_faa_db_path(environ=None, cwd=None) -> str:
+    """MOTORID_FAA_DB if set, otherwise faa_registry.sqlite in cwd."""
+    env = os.environ if environ is None else environ
+    raw = env.get("MOTORID_FAA_DB")
+    if raw is not None and str(raw).strip():
+        return str(raw).strip()
+    base = os.getcwd() if cwd is None else cwd
+    return os.path.join(base, "faa_registry.sqlite")
+
+
+def decode_engine_type(code):
+    """Return (label, code) for ardata.pdf types 1-11.
+
+    Unknown codes return (None, raw code). Empty input returns (None, None).
+    The raw code is not replaced with an invented label.
+    """
+    text = _text(code)
+    if text is None:
+        return None, None
+    key = str(int(text)) if text.isdigit() else text
+    label = _ENGINE_TYPE_LABELS.get(key)
+    if label is None:
+        return None, key
+    return label, key
+
+
+def build(zip_path: str, db_path: str) -> int:
+    """Load the three FAA files into sqlite, one row per hex. Replaces db_path."""
+    rows = _joined_rows(zip_path)
+    parent = os.path.dirname(os.path.abspath(db_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("BEGIN")
+        conn.execute("DROP TABLE IF EXISTS faa_aircraft")
+        conn.execute(_SCHEMA)
+        conn.executemany(_INSERT, rows)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return len(rows)
+
+
+def lookup(db_path, icao24):
+    """Joined record for this hex, or None if the index or the hex is absent.
+
+    Hex match is case-insensitive. Does not create db_path.
+    """
+    if not db_path or not os.path.isfile(db_path):
+        return None
+    hex_code = _text(icao24)
+    if hex_code is None:
+        return None
+    hex_code = hex_code.lower()
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    row = None
+    try:
+        row = conn.execute(
+            "SELECT * FROM faa_aircraft WHERE mode_s_hex = ?",
+            (hex_code,),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    return _record(row)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Build the offline FAA registry index")
+    sub = parser.add_subparsers(dest="command", required=True)
+    build_cmd = sub.add_parser("build", help="Load ReleasableAircraft.zip into sqlite")
+    build_cmd.add_argument("zip_path")
+    build_cmd.add_argument("--db", dest="db_path", default=None)
+    args = parser.parse_args(argv)
+    db_path = args.db_path or resolve_faa_db_path()
+    try:
+        count = build(args.zip_path, db_path)
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        print(f"faa_registry: {exc}", file=sys.stderr)
+        return 1
+    print(f"wrote {count} aircraft to {db_path}")
+    return 0
+
+
+def _joined_rows(zip_path: str):
+    if not os.path.isfile(zip_path):
+        raise OSError(f"zip not found: {zip_path}")
+    if not zipfile.is_zipfile(zip_path):
+        raise ValueError(f"not a zip file: {zip_path}")
+    with zipfile.ZipFile(zip_path) as archive:
+        master = _table(archive, _MASTER, _MASTER_FIELDS)
+        aircraft = _by_code(archive, _ACFTREF, _ACFTREF_FIELDS)
+        engines = _by_code(archive, _ENGINE, _ENGINE_FIELDS)
+    by_hex = {}
+    for item in master:
+        hex_code = _text(item.get("MODE S CODE HEX"))
+        if hex_code is None:
+            continue
+        by_hex[hex_code.lower()] = item
+    rows = []
+    for hex_code, item in by_hex.items():
+        craft = aircraft.get(item.get("MFR MDL CODE") or "", {})
+        engine = engines.get(item.get("ENG MFR MDL") or "", {})
+        _, type_code = decode_engine_type(engine.get("TYPE"))
+        rows.append(
+            (
+                hex_code,
+                _text(item.get("N-NUMBER")),
+                _text(item.get("SERIAL NUMBER")),
+                _text(item.get("MFR MDL CODE")),
+                _text(item.get("ENG MFR MDL")),
+                _text(item.get("YEAR MFR")),
+                _text(item.get("STATUS CODE")),
+                _text(craft.get("MFR")),
+                _text(craft.get("MODEL")),
+                _count(craft.get("NO-ENG")),
+                _count(craft.get("NO-SEATS")),
+                _text(craft.get("AC-WEIGHT")),
+                _text(craft.get("TC-DATA-SHEET")),
+                _text(craft.get("TC-DATA-HOLDER")),
+                _text(engine.get("MFR")),
+                _text(engine.get("MODEL")),
+                type_code,
+                _measure(engine.get("HORSEPOWER"), type_code in _HP_TYPES),
+                _measure(engine.get("THRUST"), type_code in _THRUST_TYPES),
+            )
+        )
+    return rows
+
+
+def _record(row) -> dict:
+    n_number = row["n_number"]
+    type_code = row["engine_type_code"]
+    label, raw = decode_engine_type(type_code)
+    if label is None:
+        engine_type = raw
+    else:
+        engine_type = label
+    return {
+        "mode_s_hex": row["mode_s_hex"],
+        "n_number": n_number,
+        "reg": None if not n_number else "N" + n_number,
+        "serial_number": row["serial_number"],
+        "mfr_mdl_code": row["mfr_mdl_code"],
+        "eng_mfr_mdl": row["eng_mfr_mdl"],
+        "year_mfr": row["year_mfr"],
+        "status_code": row["status_code"],
+        "mfr": row["mfr"],
+        "model": row["model"],
+        "no_eng": row["no_eng"],
+        "no_seats": row["no_seats"],
+        "ac_weight": row["ac_weight"],
+        "tc_data_sheet": row["tc_data_sheet"],
+        "tc_data_holder": row["tc_data_holder"],
+        "engine_mfr": row["engine_mfr"],
+        "engine_model": row["engine_model"],
+        "engine_type_code": type_code,
+        "engine_type": engine_type,
+        "horsepower": row["horsepower"],
+        "thrust_lb": row["thrust_lb"],
+    }
+
+
+def _by_code(archive, filename: str, fields):
+    found = {}
+    for item in _table(archive, filename, fields):
+        code = item.get("CODE") or ""
+        if code:
+            found[code] = item
+    return found
+
+
+def _table(archive, filename: str, fields):
+    text = _member_text(archive, filename)
+    rows = _csv_rows(text)
+    if not rows:
+        raise ValueError(f"{filename} has no header row")
+    header = rows[0]
+    if header and header[0].startswith("\ufeff"):
+        header[0] = header[0].lstrip("\ufeff")
+    index = {}
+    for pos, name in enumerate(header):
+        if name and name not in index:
+            index[name] = pos
+    missing = [name for name in fields if name not in index]
+    if missing:
+        raise ValueError(f"{filename} missing columns: {', '.join(missing)}")
+    parsed = []
+    for row in rows[1:]:
+        parsed.append({name: _cell(row, index, name) for name in fields})
+    return parsed
+
+
+def _member_text(archive, filename: str) -> str:
+    target = filename.lower()
+    for info in archive.infolist():
+        if info.is_dir():
+            continue
+        if os.path.basename(info.filename).lower() != target:
+            continue
+        return _decode(archive.read(info))
+    raise ValueError(f"{filename} not in zip")
+
+
+def _decode(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+def _csv_rows(text: str):
+    reader = csv.reader(io.StringIO(text))
+    rows = []
+    for row in reader:
+        stripped = [cell.strip() for cell in row]
+        if any(stripped):
+            rows.append(stripped)
+    return rows
+
+
+def _cell(row, index, name: str) -> str:
+    pos = index[name]
+    if pos >= len(row):
+        return ""
+    return row[pos]
+
+
+def _text(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _count(value):
+    text = _text(value)
+    if text is None or not text.isdigit():
+        return None
+    return int(text)
+
+
+def _measure(value, keep: bool):
+    if not keep:
+        return None
+    number = _count(value)
+    if number is None or number == 0:
+        return None
+    return number
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

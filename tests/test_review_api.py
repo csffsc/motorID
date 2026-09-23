@@ -288,5 +288,47 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(count, 0)
 
 
+    def test_list_and_detail_include_engine_identity(self):
+        take_id = self.catalog.open_take("a46310", "t", 4.0, 10000)
+        row = _derived_row()
+        row.update({
+            "reg": "N382DN",
+            "manufacturer": "AIRBUS",
+            "model": "A321-211",
+            "serial_number": "8854",
+            "n_engines": 2,
+            "tc_data_sheet": "A28NM",
+            "engine_manufacturer": "CFM INTL",
+            "engine_model": "CFM56-5B3/3",
+            "engine_type": "turbo-fan",
+            "engine_thrust_lb": 32000,
+            "engine_horsepower": None,
+            "registry_hit": 1,
+        })
+        self.catalog.upsert_derived(take_id, row)
+        status, body, _ = self.request("GET", "/takes?limit=10")
+        self.assertEqual(status, 200)
+        listed = json.loads(body)["takes"][0]
+        self.assertEqual(listed["reg"], "N382DN")
+        self.assertEqual(listed["engine_manufacturer"], "CFM INTL")
+        self.assertEqual(listed["engine_model"], "CFM56-5B3/3")
+        self.assertEqual(listed["engine_type"], "turbo-fan")
+        self.assertEqual(listed["engine_thrust_lb"], 32000)
+        self.assertIsNone(listed["engine_horsepower"])
+        self.assertEqual(listed["serial_number"], "8854")
+        self.assertEqual(listed["n_engines"], 2)
+        self.assertEqual(listed["tc_data_sheet"], "A28NM")
+        self.assertIs(listed["registry_hit"], True)
+        self.assertNotIn("callsign", listed)
+        status, body, _ = self.request("GET", f"/takes/{take_id}")
+        self.assertEqual(status, 200)
+        detail = json.loads(body)
+        self.assertEqual(detail["engine_model"], "CFM56-5B3/3")
+        self.assertEqual(detail["engine_thrust_lb"], 32000)
+        self.assertEqual(detail["reg"], "N382DN")
+        self.assertIs(detail["registry_hit"], True)
+        self.assertEqual(detail["serial_number"], "8854")
+
+
 if __name__ == "__main__":
     unittest.main()
