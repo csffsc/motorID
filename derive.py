@@ -12,8 +12,8 @@ from __future__ import annotations
 from type_designator import lookup_type
 
 
-def _addr_non_icao(icao24: str, lines) -> bool:
-    needle = "~" + icao24.upper()
+def address_is_non_icao(icao24: str, lines) -> bool:
+    needle = "~" + str(icao24).upper()
     for record in lines:
         raw = str(record.get("raw") or "")
         if needle in raw.upper():
@@ -68,7 +68,7 @@ def build_derived(icao24: str, lines, snapshot, type_table: dict, registry=None)
         "reg": reg,
         "icao_type": icao_type,
         "category": category,
-        "addr_non_icao": _addr_non_icao(icao24, lines),
+        "addr_non_icao": address_is_non_icao(icao24, lines),
         "manufacturer": manufacturer,
         "model": model,
         "enthusiast_type": None,

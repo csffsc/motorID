@@ -263,6 +263,30 @@ class DerivedJoinTests(unittest.TestCase):
         self.catalog.replace_review(take_id, "good", "keep", "t")
         return take_id, raw
 
+    @patch("catalog.lookup_faa")
+    def test_non_icao_address_never_joins_faa(self, lookup):
+        lookup.return_value = None
+        take_id = self.catalog.open_take("a46310", "t", 4.0, 10000)
+        self.catalog.insert_sbs_lines(
+            take_id,
+            [{
+                "recv_at": "t",
+                "raw": msg1(icao="~A46310", callsign="N1"),
+                "msg_type": "1",
+                "parsed": {
+                    "msg_type": "1",
+                    "callsign": "N1",
+                    "icao24": "a46310",
+                    "addr_non_icao": True,
+                },
+            }],
+        )
+        row = self.catalog.refresh_derived(take_id, TYPE_TABLE)
+        lookup.assert_not_called()
+        self.assertEqual(row["addr_non_icao"], 1)
+        self.assertFalse(row["registry_hit"])
+        self.assertIsNone(row["engine_model"])
+
     def test_a46310_wins_over_type_table_and_leaves_sbs_alone(self):
         self.assertEqual(TYPE_TABLE["A321"]["submodel"], "A321-200")
         take_id, raw = self._take(

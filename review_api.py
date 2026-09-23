@@ -197,7 +197,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if row is None:
             self._json(404, {"error": "take not found"})
             return
-        self._json(200, _detail(row, self.catalog.stcs_for_hex(row["icao24"])))
+        stcs = []
+        if not row["addr_non_icao"]:
+            stcs = self.catalog.stcs_for_hex(row["icao24"])
+        self._json(200, _detail(row, stcs))
 
     def _sbs(self, take_id: int) -> None:
         if self.catalog.review_row(take_id) is None:

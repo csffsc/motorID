@@ -339,6 +339,32 @@ class ReviewApiTests(unittest.TestCase):
         self.assertIs(detail["registry_hit"], True)
         self.assertEqual(detail["serial_number"], "8854")
 
+    def test_non_icao_detail_excludes_stcs(self):
+        take_id = self.catalog.open_take("a46310", "t", 4.0, 10000)
+        row = _derived_row()
+        row["addr_non_icao"] = 1
+        self.catalog.upsert_derived(take_id, row)
+        conn = sqlite3.connect(self.catalog.path)
+        try:
+            conn.execute(
+                """
+                INSERT INTO airframe_stcs (
+                    hex, stc_number, title, holder, source_name, parsed_at
+                ) VALUES (
+                    'a46310', 'SA02261AT', 'PowerFlow exhaust, quiet kit',
+                    'PowerFlow Systems Inc.', 'N382DN/alteration.txt', 't'
+                )
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        status, body, _ = self.request("GET", f"/takes/{take_id}")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["stcs"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

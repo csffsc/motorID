@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from adsbdb import apply_aircraft, enabled as adsbdb_enabled, enthusiast_suffix, fetch_aircraft
-from derive import build_derived
+from derive import address_is_non_icao, build_derived
 from faa_registry import lookup as lookup_faa
 
 SCHEMA = """
@@ -111,6 +111,7 @@ SELECT
     derived.icao_type AS icao_type,
     derived.callsign AS callsign,
     derived.reg AS reg,
+    derived.addr_non_icao AS addr_non_icao,
     derived.lookup_hit AS lookup_hit,
     derived.serial_number AS serial_number,
     derived.n_engines AS n_engines,
@@ -452,12 +453,14 @@ class Catalog:
         take = self.take(take_id)
         lines = self.sbs_lines(take_id)
         snap = self.snapshot(take_id)
+        non_icao = address_is_non_icao(take["icao24"], lines)
         registry = None
-        if self.faa_db_path:
+        if self.faa_db_path and not non_icao:
             registry = lookup_faa(self.faa_db_path, take["icao24"])
         faa_model = None if registry is None else registry.get("model")
         row = build_derived(take["icao24"], lines, snap, type_table, registry)
-        self._apply_adsbdb(take["icao24"], row, allow_network, faa_model)
+        if not non_icao:
+            self._apply_adsbdb(take["icao24"], row, allow_network, faa_model)
         row["addr_non_icao"] = 1 if row.get("addr_non_icao") else 0
         row["lookup_hit"] = 1 if row.get("lookup_hit") else 0
         row["registry_hit"] = 1 if row.get("registry_hit") else 0

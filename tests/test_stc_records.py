@@ -21,7 +21,14 @@ from adsbdb import enthusiast_suffix, fetch_aircraft
 from catalog import Catalog
 from faa_registry import build
 from review_api import make_server
-from stc_records import build_drs, import_337, lookup, resolve_stc_db_path, stc_numbers
+from stc_records import (
+    _recorded_hexes,
+    build_drs,
+    import_337,
+    lookup,
+    resolve_stc_db_path,
+    stc_numbers,
+)
 
 from tests.sbs_lines import msg1
 from tests.test_faa_registry import TYPE_TABLE, _write_zip
@@ -241,12 +248,40 @@ class StcImportTests(unittest.TestCase):
                 "parsed": {"msg_type": "1", "callsign": "DAL2614", "icao24": "a46310"},
             }],
         )
+        self.catalog.upsert_derived(take_id, {"addr_non_icao": 0})
         before = _raw_bytes(self.catalog.path, take_id)
         forms = self._forms()
         result = import_337(forms, self.catalog.path, self.stc_db, read_pdf=lambda path: None, faa_db_path=faa_db)
         self.assertEqual(result["stored"], 2)
         self.assertEqual(self.catalog.stcs_for_hex("a46310")[0]["number"], "SA02261AT")
         self.assertEqual(_raw_bytes(self.catalog.path, take_id), before)
+
+    def test_non_icao_registration_is_not_a_recorded_hex(self):
+        take_id, _raw = self._take()
+        self.catalog.upsert_derived(
+            take_id,
+            {"reg": "N382DN", "addr_non_icao": 1},
+        )
+        conn = sqlite3.connect(self.catalog.path)
+        try:
+            found = _recorded_hexes(conn, "N382DN", "")
+        finally:
+            conn.close()
+        self.assertEqual(found, [])
+
+    def test_non_icao_faa_match_is_not_a_recorded_hex(self):
+        faa_zip = os.path.join(self._dir.name, "ReleasableAircraft.zip")
+        faa_db = os.path.join(self._dir.name, "faa_registry.sqlite")
+        _write_zip(faa_zip)
+        build(faa_zip, faa_db)
+        take_id = self.catalog.open_take("a46310", "t", 4.0, 10000)
+        self.catalog.upsert_derived(take_id, {"addr_non_icao": 1})
+        conn = sqlite3.connect(self.catalog.path)
+        try:
+            found = _recorded_hexes(conn, "N382DN", faa_db)
+        finally:
+            conn.close()
+        self.assertEqual(found, [])
 
     def test_decoy_ids_are_not_stc_numbers(self):
         self.assertEqual(stc_numbers(_FORM), ["SA02261AT", "SR10000AK"])

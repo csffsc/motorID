@@ -353,6 +353,7 @@ def _hexes_for_reg(conn, keys):
         FROM takes
         JOIN derived ON derived.take_id = takes.id
         WHERE upper(derived.reg) IN ({placeholders})
+          AND derived.addr_non_icao = 0
         """,
         tuple(sorted(keys)),
     ).fetchall()
@@ -385,9 +386,11 @@ def _hexes_from_faa(conn, keys, faa_db_path):
     placeholders = ", ".join("?" for _ in hexes)
     recorded = conn.execute(
         f"""
-        SELECT DISTINCT lower(icao24)
+        SELECT DISTINCT lower(takes.icao24)
         FROM takes
-        WHERE lower(icao24) IN ({placeholders})
+        JOIN derived ON derived.take_id = takes.id
+        WHERE lower(takes.icao24) IN ({placeholders})
+          AND derived.addr_non_icao = 0
         """,
         tuple(hexes),
     ).fetchall()
