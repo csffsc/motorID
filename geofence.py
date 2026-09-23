@@ -1,14 +1,26 @@
 #!/usr/bin/env python3
 # dump10902/dump1090
 # ./dump1090 --interactive --net
-import math
+from __future__ import annotations
+
 import os
+import signal
 import socket
 import subprocess
 import sys
-import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal, Never
+
+from pass_tracker import (
+    TAKE_SECONDS,
+    ActionKind,
+    Fix,
+    PassTracker,
+    TrackerAction,
+    haversine_km,
+)
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 AUDIORECORD_CMD = os.path.join(SCRIPT_DIR, "audiorecord_cmd.py")
@@ -32,164 +44,279 @@ DUMP1090_PORT = int(os.environ.get("DUMP1090_PORT", "30003"))
 # Linux field box has the stick and mic. macOS is for watching the stream.
 RECORD_AUDIO = _env_flag("MOTORID_RECORD", default=sys.platform != "darwin")
 
-#42.518000, -71.108000
-FENCE_CENTER_LAT = 42.52862
-FENCE_CENTER_LON = -71.34803
-FENCE_RADIUS_KM = 8.8
-ALTITUDE_BREACH_FT = 7500
-WAV_RECORDING_SECONDS = 90
+MessageKind = Literal["position", "velocity"]
 
-# Global flag to track if audio recording is in progress
-audio_in_progress = False
-audio_lock = threading.Lock()
 
-def haversine_distance(lat1, lon1, lat2, lon2):
-    """Calculate distance between two points in kilometers"""
-    R = 6371
-    lat1, lon1, lat2, lon2 = map(math.radians, [lat1, lon1, lat2, lon2])
-    dlat = lat2 - lat1
-    dlon = lon2 - lon1
-    a = math.sin(dlat/2)**2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon/2)**2
-    c = 2 * math.asin(math.sqrt(a))
-    return R * c
+def assert_never(value: Never) -> None:
+    raise RuntimeError(f"unhandled value: {value!r}")
 
-def is_in_geofence(lat, lon):
-    distance = haversine_distance(FENCE_CENTER_LAT, FENCE_CENTER_LON, lat, lon)
-    return distance <= FENCE_RADIUS_KM
 
-def trigger_action(icao, flight, lat, lon, altitude):
-    print(f"🚨 GEOFENCE BREACH DETECTED!")
-    print(f"   ICAO: {icao}, Flight: {flight}")
-    print(f"   Position: {lat:.4f}, {lon:.4f}, Altitude: {altitude}ft")
-    if not RECORD_AUDIO:
-        print("   Skipping audio (MOTORID_RECORD is off; typical on macOS).")
-        return
-    print("   Initiating audio recording...")
-    
-    # Run audiorecord_cmd.py in a separate thread with sequential execution
-    def run_audio_recording():
-        global audio_in_progress
-        
-        # Wait until no audio is currently in progress
-        while True:
-            with audio_lock:
-                if not audio_in_progress:
-                    audio_in_progress = True
-                    print("   Audio recording started - acquiring lock")
-                    break
-            time.sleep(0.1)  # Brief pause before checking again
-        
-        try:
-            print(f"   Recording Audio, duration of: {WAV_RECORDING_SECONDS}")
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    AUDIORECORD_CMD,
-                    "--duration",
-                    str(WAV_RECORDING_SECONDS),
-                    "--icao",
-                    str(icao),
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
+@dataclass(frozen=True)
+class SbsMessage:
+    kind: MessageKind
+    icao: str
+    callsign: str
+    alt_ft: float | None
+    lat: float | None
+    lon: float | None
+    groundspeed_kt: float | None
+    track_deg: float | None
+
+
+def _float_or_none(raw: str) -> float | None:
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def parse_sbs_line(line: str) -> SbsMessage | None:
+    parts = line.strip().split(",")
+    if len(parts) < 16 or parts[0] != "MSG":
+        return None
+    icao = parts[4].strip()
+    if not icao:
+        return None
+    callsign = parts[10].strip()
+    transmission = parts[1]
+    if transmission == "3":
+        lat = _float_or_none(parts[14])
+        lon = _float_or_none(parts[15])
+        if lat is None or lon is None:
+            return None
+        return SbsMessage(
+            kind="position",
+            icao=icao,
+            callsign=callsign,
+            alt_ft=_float_or_none(parts[11]),
+            lat=lat,
+            lon=lon,
+            groundspeed_kt=None,
+            track_deg=None,
+        )
+    if transmission == "4":
+        return SbsMessage(
+            kind="velocity",
+            icao=icao,
+            callsign=callsign,
+            alt_ft=None,
+            lat=None,
+            lon=None,
+            groundspeed_kt=_float_or_none(parts[12]),
+            track_deg=_float_or_none(parts[13]),
+        )
+    return None
+
+
+def actions_for_message(
+    tracker: PassTracker,
+    message: SbsMessage,
+    now: float,
+) -> list[TrackerAction]:
+    kind = message.kind
+    if kind == "position":
+        if message.lat is None or message.lon is None:
+            return tracker.poll(now)
+        alt_ft = 0.0 if message.alt_ft is None else message.alt_ft
+        actions = tracker.update(
+            Fix(
+                icao=message.icao,
+                t=now,
+                lat=message.lat,
+                lon=message.lon,
+                alt_ft=alt_ft,
             )
-            
-            print("   Audio recording completed successfully")
-            print(f"   Return code: {result.returncode}")
-            if result.stdout:
-                print(f"   STDOUT: {result.stdout}")
-            if result.stderr:
-                print(f"   STDERR: {result.stderr}")
-                
-        except subprocess.CalledProcessError as e:
-            print(f"   ERROR: subprocess failed with return code {e.returncode}")
-            print(f"   Error output: {e.stderr}")
-        except FileNotFoundError:
-            print("   ERROR: audiorecord_cmd.py not found at specified path")
-            print("   Please verify the path to audiorecord_cmd.py")
-        except Exception as e:
-            print(f"   ERROR: Unexpected error occurred: {e}")
-        finally:
-            # Mark audio recording as complete
-            with audio_lock:
-                audio_in_progress = False
-                print("   Audio recording finished - releasing lock")
-    
-    # Start audio recording in background thread
-    audio_thread = threading.Thread(target=run_audio_recording)
-    audio_thread.daemon = True  # Dies when main thread dies
-    audio_thread.start()
-    print("   Audio recording thread started")
+        )
+        actions.extend(tracker.poll(now))
+        return actions
+    if kind == "velocity":
+        tracker.note_velocity(
+            message.icao,
+            now,
+            message.groundspeed_kt,
+            message.track_deg,
+        )
+        return tracker.poll(now)
+    assert_never(kind)
 
-def monitor_network():
-    tracked_aircraft = {}
-    
-    # Start dump1090 with network support
+
+class TakeRecorder:
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.icao: str | None = None
+        self._signaled = False
+
+    def busy(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self, icao: str) -> bool:
+        if self.busy():
+            return False
+        self.reap()
+        if not RECORD_AUDIO:
+            return False
+        self.proc = subprocess.Popen(
+            [
+                sys.executable,
+                AUDIORECORD_CMD,
+                "--duration",
+                str(int(TAKE_SECONDS)),
+                "--icao",
+                icao,
+            ],
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.icao = icao
+        self._signaled = False
+        return True
+
+    def signal_stop(self) -> bool:
+        if not self.busy() or self.proc is None:
+            return False
+        if not self._signaled:
+            self._signaled = True
+            self.proc.send_signal(signal.SIGINT)
+        return True
+
+    def reap(self) -> str | None:
+        if self.proc is None or self.proc.poll() is None:
+            return None
+        icao = self.icao
+        code = self.proc.returncode
+        if code not in (0, -signal.SIGINT, 130):
+            print(f"   Recorder exited with code {code}")
+        self.proc = None
+        self.icao = None
+        self._signaled = False
+        return icao
+
+    def shutdown(self) -> None:
+        if self.signal_stop() and self.proc is not None:
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.terminate()
+                self.proc.wait(timeout=2)
+        self.reap()
+
+
+def apply_action(
+    action: TrackerAction,
+    tracker: PassTracker,
+    recorder: TakeRecorder,
+) -> None:
+    kind = action.kind
+    if kind is ActionKind.START:
+        print("🚨 GEOFENCE BREACH DETECTED!")
+        print(f"   ICAO: {action.icao} ({action.reason})")
+        if not RECORD_AUDIO:
+            print("   Skipping audio (MOTORID_RECORD is off; typical on macOS).")
+            tracker.note_recording_ended(action.icao)
+            return
+        print(f"   Recording Audio, duration of: {int(TAKE_SECONDS)}")
+        try:
+            launched = recorder.start(action.icao)
+        except OSError as exc:
+            print(f"   ERROR: could not start recorder: {exc}")
+            tracker.note_recording_ended(action.icao)
+            return
+        if not launched:
+            tracker.note_recording_ended(action.icao)
+        return
+    if kind is ActionKind.STOP:
+        # The recorder's own duration cap saves a normal take. SIGINT is for
+        # leaving early; sending it as the cap expires can interrupt the save.
+        if action.reason == "cap":
+            if not recorder.busy():
+                tracker.note_recording_ended(action.icao)
+            return
+        print(f"   Stopping take for {action.icao} ({action.reason})")
+        if not recorder.signal_stop():
+            tracker.note_recording_ended(action.icao)
+        return
+    assert_never(kind)
+
+
+def service(tracker: PassTracker, recorder: TakeRecorder, now: float) -> None:
+    for action in tracker.poll(now):
+        apply_action(action, tracker, recorder)
+    finished = recorder.reap()
+    if finished is not None:
+        tracker.note_recording_ended(finished)
+        print(f"   Audio recording finished for {finished}")
+
+
+def _handle_line(
+    tracker: PassTracker,
+    recorder: TakeRecorder,
+    line: str,
+    now: float,
+) -> None:
+    message = parse_sbs_line(line)
+    if message is None:
+        return
+    if message.kind == "position" and message.lat is not None and message.lon is not None:
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        distance = haversine_km(
+            message.lat,
+            message.lon,
+            tracker.center_lat,
+            tracker.center_lon,
+        )
+        flight = message.callsign or "N/A"
+        alt = int(message.alt_ft) if message.alt_ft is not None else 0
+        print(
+            f"[{timestamp}] ICAO: {message.icao}, Flight: {flight}, Alt: {alt}ft, "
+            f"Lat: {message.lat:.4f}, Lon: {message.lon:.4f}, Distance: {distance:.2f}km"
+        )
+    for action in actions_for_message(tracker, message, now):
+        apply_action(action, tracker, recorder)
+
+
+def monitor_network() -> None:
+    tracker = PassTracker()
+    recorder = TakeRecorder()
+
     print("Starting dump1090/readsb monitoring...")
     print(f"Connecting to {DUMP1090_HOST}:{DUMP1090_PORT}")
     print(f"Audio recording: {'on' if RECORD_AUDIO else 'off'}\n")
-    
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.connect((DUMP1090_HOST, DUMP1090_PORT))
-    
+    sock.settimeout(1.0)
+
     buffer = ""
     try:
         while True:
-            data = sock.recv(1024).decode('utf-8', errors='ignore')
+            try:
+                data = sock.recv(1024)
+            except TimeoutError:
+                service(tracker, recorder, time.time())
+                continue
             if not data:
                 break
-            buffer += data
-            
-            while '\n' in buffer:
-                line, buffer = buffer.split('\n', 1)
+            buffer += data.decode("utf-8", errors="ignore")
+
+            while "\n" in buffer:
+                line, buffer = buffer.split("\n", 1)
                 line = line.strip()
-                
                 if not line:
                     continue
-                    
-                # Parse SBS1 format: MSG,3,,,ICAO,,,,,,,ALT,,,LAT,LON,...
-                parts = line.split(',')
-                if len(parts) > 14 and parts[0] == 'MSG' and parts[1] == '3':
-                    icao = parts[4]
-                    flight = parts[10].strip() or "N/A"
-                    altitude = int(parts[11]) if parts[11] else 0
-                    
-                    try:
-                        lat = float(parts[14])
-                        lon = float(parts[15])
-                        
-                        # Add timestamp to all output
-                        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        
-                        # Print all aircraft data with timestamp
-                        print(f"[{timestamp}] ICAO: {icao}, Flight: {flight}, Alt: {altitude}ft, Lat: {lat:.4f}, Lon: {lon:.4f}, Distance: {haversine_distance(lat, lon, FENCE_CENTER_LAT, FENCE_CENTER_LON):.2f}km")
-                        
-                        # Check if aircraft is in geofence and at or below altitude threshold
-                        in_geofence = is_in_geofence(lat, lon)
-                        at_or_below_altitude = altitude <= ALTITUDE_BREACH_FT
-                        
-                        # Check if aircraft is in breach conditions
-                        is_breach = in_geofence and at_or_below_altitude
-                        
-                        # Check if aircraft has entered geofence at or below altitude threshold
-                        if is_breach:
-                            if icao not in tracked_aircraft:
-                                trigger_action(icao, flight, lat, lon, altitude)
-                                print(f"[{timestamp}] Action triggered for {icao}, {flight}")
-                                tracked_aircraft[icao] = True
-                        else:
-                            # Remove aircraft from tracked list if it leaves geofence or exceeds altitude
-                            tracked_aircraft.pop(icao, None)
-                    except (ValueError, IndexError):
-                        pass
-                        
+                now = time.time()
+                _handle_line(tracker, recorder, line, now)
+                service(tracker, recorder, now)
     except KeyboardInterrupt:
         print("\nMonitoring stopped by user.")
-    except Exception as e:
-        print(f"Error in monitoring: {e}")
+    except Exception as exc:
+        print(f"Error in monitoring: {exc}")
     finally:
+        recorder.shutdown()
         sock.close()
+
 
 if __name__ == "__main__":
     monitor_network()
