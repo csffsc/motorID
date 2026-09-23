@@ -265,6 +265,7 @@ class DerivedJoinTests(unittest.TestCase):
 
     @patch("catalog.lookup_faa")
     def test_non_icao_address_never_joins_faa(self, lookup):
+        os.environ["MOTORID_ADSBDB"] = "1"
         lookup.return_value = None
         take_id = self.catalog.open_take("a46310", "t", 4.0, 10000)
         self.catalog.insert_sbs_lines(
@@ -281,8 +282,22 @@ class DerivedJoinTests(unittest.TestCase):
                 },
             }],
         )
-        row = self.catalog.refresh_derived(take_id, TYPE_TABLE)
+        with (
+            patch.object(
+                self.catalog,
+                "_adsbdb_cached",
+                side_effect=AssertionError("cached adsbdb identity consulted"),
+            ) as cached,
+            patch.object(
+                self.catalog,
+                "adsbdb_fetch",
+                side_effect=AssertionError("network adsbdb identity consulted"),
+            ) as fetch,
+        ):
+            row = self.catalog.refresh_derived(take_id, TYPE_TABLE)
         lookup.assert_not_called()
+        cached.assert_not_called()
+        fetch.assert_not_called()
         self.assertEqual(row["addr_non_icao"], 1)
         self.assertFalse(row["registry_hit"])
         self.assertIsNone(row["engine_model"])
