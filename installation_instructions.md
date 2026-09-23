@@ -129,7 +129,13 @@ That writes `faa_registry.sqlite` in the cwd. `MOTORID_FAA_DB` selects another p
 
 If that index file is missing, recording still runs. Derived make/model stay on `aircraft.json` `t` plus the type table.
 
-`MOTORID_ADSBDB=1` asks `api.adsbdb.com` for a registration only when the FAA index missed and `reg` is still empty. The default is off. That client does not call `?callsign=` and does not store flight routes.
+`MOTORID_ADSBDB=1` enables asynchronous aircraft enrichment. Live SBS ingest
+and audio recording use local FAA/type data and the existing cache only.
+When a take closes, its real ICAO address is queued in `motorid.sqlite`; a
+background worker fetches adsbdb afterward. Jobs survive restart. Timeouts,
+429/5xx responses, and malformed responses retry with backoff instead of
+becoming permanent misses. Non-ICAO `~` addresses are never looked up.
+A callsign is never a lookup key, and flight routes are never stored.
 
 ## STC numbers on recorded tails
 
@@ -146,7 +152,7 @@ python -m stc_records import-337 path/to/337s
 
 `build-drs` writes `stc_index.sqlite` in the cwd. `MOTORID_STC_DB` selects another path. The zip needs a CSV whose header names the STC number, the holder, and a title or description. Column order does not matter. `import-337` stores STC numbers on the take's hex in `motorid.sqlite` and copies the certificate title and holder from that index when the number matches. A number with no index row is still kept. The import does not rewrite raw SBS lines or derived labels.
 
-The console shows those numbers on the take. When `MOTORID_ADSBDB=1` and a cached adsbdb type adds a token the FAA model does not have, that token (the `SL` in `A321 211SL`) is stored as `enthusiast_type` and shown next to the engine. It does not replace `model`. A failed adsbdb fetch is cached and not retried for that hex. The client still does not call `?callsign=` and does not store flight routes.
+The console shows those numbers on the take. When `MOTORID_ADSBDB=1` and a cached adsbdb type adds a token the FAA model does not have, that token (the `SL` in `A321 211SL`) is stored as `enthusiast_type` and shown next to the engine. It does not replace `model`.
 
 ---
 
