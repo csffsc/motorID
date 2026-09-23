@@ -13,7 +13,7 @@
 | Stream | SBS-1, all MSG types archived; gate is still `MSG,3` |
 | Catalog | `motorid.sqlite` in the cwd (`MOTORID_DB` overrides). WAV stays a file. |
 
-Env: `DUMP1090_HOST`, `DUMP1090_PORT` (default 30003), `MOTORID_RECORD` (`1`/`0`), `MOTORID_AUDIO_DEVICE` (capture index or name substring), `MOTORID_DB`, `MOTORID_AIRCRAFT_JSON` (default `/run/readsb/aircraft.json`, file only). A breach prints ICAO, flight, alt, lat/lon, distance and opens a take. Every SBS line for that hex (pre-roll plus the rest of the take) is stored raw. Leave or climb clears the latch; lines keep attaching until the take closes. Ctrl+C stops. WAV is mono 32-bit, named `recording_<ICAO>_…_mean_X_range_Y.wav` in the cwd. Sample rate is **32 kHz** when the card supports it natively; otherwise **48 kHz** (or the USB device default). `--icao` on the recorder is alphanumeric, max 10. `--device` selects the capture device; `geofence.py` passes it through from `MOTORID_AUDIO_DEVICE`. Make/model/submodel are derived from `aircraft.json` `t` plus `data/icao_type_designators.json` and never replace the raw lines.
+Env: `DUMP1090_HOST`, `DUMP1090_PORT` (default 30003), `MOTORID_RECORD` (`1`/`0`), `MOTORID_AUDIO_DEVICE` (capture index or name substring), `MOTORID_DB`, `MOTORID_AIRCRAFT_JSON` (default `/run/readsb/aircraft.json`, file only), `MOTORID_JOIN_DB` (optional extra SQLite, path-separator list), `MOTORID_NASR` (optional directory of NASR CSV files). A breach prints ICAO, flight, alt, lat/lon, distance and opens a take. Every SBS line for that hex (pre-roll plus the rest of the take) is stored raw. Leave or climb clears the latch; lines keep attaching until the take closes. Ctrl+C stops. WAV is mono 32-bit, named `recording_<ICAO>_…_mean_X_range_Y.wav` in the cwd. Sample rate is **32 kHz** when the card supports it natively; otherwise **48 kHz** (or the USB device default). `--icao` on the recorder is alphanumeric, max 10. `--device` selects the capture device; `geofence.py` passes it through from `MOTORID_AUDIO_DEVICE`. Make/model/submodel are derived from `aircraft.json` `t` plus `data/icao_type_designators.json` and never replace the raw lines.
 
 `requirements.txt` is `numpy` and `sounddevice` for the recorder. `geofence.py` is stdlib. Python **3.12 or 3.13**: current numpy 2.5 needs ≥3.12; 3.13 needs numpy ≥2.1. `sounddevice` is ≥3.7.
 
@@ -100,6 +100,18 @@ MOTORID_AUDIO_DEVICE=USB .venv/bin/python geofence.py
 .venv/bin/python audiorecord_cmd.py --duration 5 --device USB --filename recording.wav
 .venv/bin/python audiorecord_cmd.py --duration 5 --device "USB Audio"
 ```
+
+---
+
+## Visual console
+
+`.venv/bin/python review_api.py` listens on `127.0.0.1:8765`. Open that address in a browser on the same machine. From a Mac, forward it with `ssh -L 8765:127.0.0.1:8765 sdr@sdrpi` and open `http://127.0.0.1:8765`.
+
+The page lists takes, draws each ADS-B position and the path between them, and plays the WAV. Filter opens a dialog for search, date, verdict, aircraft type, WAV, snapshot, and type lookup. The chart toggle is FAA sectional, FAA IFR enroute low, or a plain plot. Chart tiles load in the browser from `tiles.arcgis.com`.
+
+`MOTORID_JOIN_DB` adds layers. A table needs `lat`, `lon`, and `take_id` or `icao24`. `recv_at`, `seq`, or `id` makes it a path. `label`, `alt`, and `note` show on hover.
+
+`MOTORID_NASR` is a directory you download from the FAA 28-day NASR subscription. It needs `AWY_BASE.csv`, `AWY_SEG_ALT.csv`, `FIX_BASE.csv`, and `NAV_BASE.csv` in that directory. The console then draws low airways that cross the selected take. Jet and Q routes are a second toggle. The subscription is not part of this repo. A resolved cache, `nasr-airways.sqlite`, is written beside those CSVs.
 
 ---
 

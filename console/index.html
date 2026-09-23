@@ -1,0 +1,1105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>motorID console</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light;
+    --ink: #1c1915;
+    --muted: #5c564c;
+    --line: #d9d2c5;
+    --paper: #f6f3ec;
+    --panel: #fffdf8;
+    --track: #c2410c;
+    --airway: #1d4e89;
+    --high: #6d28d9;
+    --fence: #0f766e;
+    --join: #a16207;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    height: 100vh;
+    display: grid;
+    grid-template-rows: auto 1fr;
+    color: var(--ink);
+    background: var(--paper);
+    font: 15px/1.4 "Segoe UI", Helvetica, Arial, sans-serif;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    align-items: baseline;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+  }
+  h1 { margin: 0; font-size: 18px; font-weight: 650; }
+  #status { margin: 0; color: var(--muted); }
+  #layout {
+    display: grid;
+    grid-template-columns: 240px 1fr 280px;
+    min-height: 0;
+  }
+  aside, #detail {
+    background: var(--panel);
+    border-right: 1px solid var(--line);
+    min-height: 0;
+  }
+  aside { display: grid; grid-template-rows: auto 1fr; }
+  #detail { overflow: auto; }
+  #detail { border-right: 0; border-left: 1px solid var(--line); padding: 12px; }
+  #take-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  #take-count { color: var(--muted); font-size: 13px; }
+  #open-filter {
+    border: 1px solid var(--line);
+    background: #fff;
+    padding: 4px 10px;
+    cursor: pointer;
+  }
+  #open-filter[data-active="true"] { background: #1c1915; color: #fffdf8; }
+  #takes { list-style: none; margin: 0; padding: 0; overflow: auto; }
+  #takes .empty { padding: 12px; color: var(--muted); }
+  #takes button {
+    width: 100%;
+    text-align: left;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    background: transparent;
+    color: inherit;
+    padding: 10px 12px;
+    cursor: pointer;
+  }
+  #takes button[aria-current="true"] { background: #efe6d6; }
+  #takes small { display: block; color: var(--muted); }
+  #stage { display: grid; grid-template-rows: auto 1fr auto; min-width: 0; min-height: 0; }
+  #toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 18px;
+    align-items: center;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+  }
+  fieldset {
+    border: 1px solid var(--line);
+    margin: 0;
+    padding: 4px 8px;
+  }
+  legend { color: var(--muted); padding: 0 4px; }
+  #map { width: 100%; height: 100%; display: block; background: #e7e1d6; touch-action: none; }
+  #credit { margin: 0; padding: 4px 12px 8px; color: var(--muted); font-size: 12px; }
+  #tip {
+    position: fixed;
+    z-index: 2;
+    max-width: 280px;
+    padding: 6px 8px;
+    background: #1c1915;
+    color: #fffdf8;
+    border-radius: 4px;
+    pointer-events: none;
+    font-size: 13px;
+  }
+  label { display: flex; gap: 6px; align-items: center; }
+  button.verdict, audio { margin-top: 8px; }
+  .verdict-row { display: flex; gap: 6px; }
+  button.verdict {
+    border: 1px solid var(--line);
+    background: #fff;
+    padding: 6px 10px;
+    cursor: pointer;
+  }
+  button.verdict[aria-pressed="true"] { background: #1c1915; color: #fffdf8; }
+  #detail h2 { margin: 0 0 8px; font-size: 16px; }
+  #detail p { margin: 4px 0; }
+  audio { width: 100%; }
+  #filter-dialog {
+    width: min(640px, calc(100vw - 32px));
+    max-height: min(860px, calc(100vh - 32px));
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 0;
+    background: var(--panel);
+    color: var(--ink);
+  }
+  #filter-dialog::backdrop { background: rgba(28, 25, 21, 0.45); }
+  #filter-form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: min(860px, calc(100vh - 32px)); }
+  #filter-head, #filter-actions { padding: 12px 16px; }
+  #filter-head { border-bottom: 1px solid var(--line); }
+  #filter-head h2 { margin: 0; font-size: 16px; }
+  #filter-count { margin: 4px 0 0; color: var(--muted); }
+  #filter-body { overflow: auto; padding: 12px 16px 4px; display: grid; gap: 12px; }
+  #filter-body fieldset { display: grid; gap: 8px; }
+  #filter-dialog label.stack { display: grid; gap: 4px; align-items: stretch; }
+  #filter-dialog input[type="search"],
+  #filter-dialog input[type="date"],
+  #filter-dialog input[type="number"],
+  #filter-dialog input[type="text"] {
+    width: 100%;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: inherit;
+    padding: 6px 8px;
+  }
+  #filter-types, .choice-row { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+  .when-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #filter-actions {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    border-top: 1px solid var(--line);
+  }
+  #filter-actions button {
+    border: 1px solid var(--line);
+    background: #fff;
+    padding: 6px 12px;
+    cursor: pointer;
+  }
+  #filter-actions button[type="submit"] { background: #1c1915; color: #fffdf8; }
+</style>
+</head>
+<body>
+<header>
+  <h1>motorID</h1>
+  <p id="status">Loading takes</p>
+</header>
+<div id="layout">
+  <aside>
+    <div id="take-bar">
+      <button type="button" id="open-filter">Filter</button>
+      <span id="take-count"></span>
+    </div>
+    <ul id="takes"></ul>
+  </aside>
+  <div id="stage">
+    <div id="toolbar">
+      <fieldset>
+        <legend>Chart</legend>
+        <label><input type="radio" name="basemap" value="sectional" checked> Sectional</label>
+        <label><input type="radio" name="basemap" value="ifr"> IFR low</label>
+        <label><input type="radio" name="basemap" value="plot"> Plain plot</label>
+      </fieldset>
+      <fieldset id="layer-box">
+        <legend>Layers</legend>
+      </fieldset>
+      <fieldset id="airway-box" hidden>
+        <legend>Airways</legend>
+        <label><input type="checkbox" id="low-airways" checked> Low</label>
+        <label><input type="checkbox" id="high-airways"> Jet and Q</label>
+      </fieldset>
+    </div>
+    <canvas id="map"></canvas>
+    <p id="credit"></p>
+  </div>
+  <section id="detail">
+    <h2 id="detail-title">No take selected</h2>
+    <p id="detail-meta"></p>
+    <audio id="player" controls></audio>
+    <div class="verdict-row">
+      <button class="verdict" type="button" data-verdict="good">Good</button>
+      <button class="verdict" type="button" data-verdict="bad">Bad</button>
+      <button class="verdict" type="button" data-verdict="unsure">Unsure</button>
+    </div>
+    <p id="detail-note"></p>
+  </section>
+</div>
+<div id="tip" hidden></div>
+<dialog id="filter-dialog" aria-labelledby="filter-title">
+  <form id="filter-form" method="dialog">
+    <div id="filter-head">
+      <h2 id="filter-title">Filter recordings</h2>
+      <p id="filter-count"></p>
+    </div>
+    <div id="filter-body">
+      <label class="stack">Search
+        <input id="filter-q" type="search" placeholder="icao, callsign, registration, type, note">
+      </label>
+      <fieldset>
+        <legend>Started</legend>
+        <div class="when-row">
+          <label class="stack">From <input id="filter-from" type="date"></label>
+          <label class="stack">To <input id="filter-to" type="date"></label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Verdict</legend>
+        <div class="choice-row">
+          <label><input type="checkbox" name="filter-verdict" value="unreviewed" checked> Unreviewed</label>
+          <label><input type="checkbox" name="filter-verdict" value="good" checked> Good</label>
+          <label><input type="checkbox" name="filter-verdict" value="bad" checked> Bad</label>
+          <label><input type="checkbox" name="filter-verdict" value="unsure" checked> Unsure</label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Aircraft</legend>
+        <label class="stack">Manufacturer
+          <input id="filter-manufacturer" type="text" placeholder="CESSNA">
+        </label>
+        <div id="filter-types"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Audio</legend>
+        <div class="choice-row">
+          <label><input type="radio" name="filter-audio" value="any" checked> Any</label>
+          <label><input type="radio" name="filter-audio" value="yes"> Has WAV</label>
+          <label><input type="radio" name="filter-audio" value="no"> Missing WAV</label>
+        </div>
+        <div class="when-row">
+          <label class="stack">Duration at least (s) <input id="filter-duration-min" type="number" min="0" step="any"></label>
+          <label class="stack">Duration at most (s) <input id="filter-duration-max" type="number" min="0" step="any"></label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Snapshot</legend>
+        <div class="choice-row">
+          <label><input type="radio" name="filter-snapshot" value="any" checked> Any</label>
+          <label><input type="radio" name="filter-snapshot" value="yes"> With snapshot</label>
+          <label><input type="radio" name="filter-snapshot" value="no"> Without snapshot</label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Type lookup</legend>
+        <div class="choice-row">
+          <label><input type="radio" name="filter-lookup" value="any" checked> Any</label>
+          <label><input type="radio" name="filter-lookup" value="hit"> Hit</label>
+          <label><input type="radio" name="filter-lookup" value="miss"> Miss</label>
+        </div>
+      </fieldset>
+    </div>
+    <div id="filter-actions">
+      <button type="button" id="filter-clear">Clear</button>
+      <button type="submit">Show matches</button>
+    </div>
+  </form>
+</dialog>
+<script>
+const TILE_URL = "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/{Service}/MapServer/tile/{z}/{y}/{x}";
+const SERVICES = { sectional: "VFR_Sectional", ifr: "IFR_AreaLow" };
+const ZOOMS = { sectional: [8, 12], ifr: [7, 12] };
+const CREDIT = "Federal Aviation Administration, Aeronautical Information Services";
+
+const state = {
+  takes: [],
+  selected: null,
+  detail: null,
+  track: null,
+  layers: [],
+  airways: [],
+  airwaysAvailable: false,
+  basemap: "sectional",
+  showTrack: true,
+  showSnapshot: true,
+  showLow: true,
+  showHigh: false,
+  layerOn: {},
+  panX: 0,
+  panY: 0,
+  zoom: null,
+  chartZoomMax: null,
+  plotScale: 1,
+  tileFailed: false,
+  drag: null,
+  hits: [],
+  takeTotal: 0
+};
+
+const canvas = document.getElementById("map");
+const tip = document.getElementById("tip");
+const tileCache = new Map();
+let painting = false;
+let paintQueued = false;
+let chartProbe = 0;
+let chartPending = false;
+
+function tileSrc(service, z, y, x) {
+  return TILE_URL.replace("{Service}", service).replace("{z}", z).replace("{y}", y).replace("{x}", x);
+}
+
+async function getJson(path) {
+  const response = await fetch(path);
+  if (!response.ok) {
+    throw new Error(path + " " + response.status);
+  }
+  return response.json();
+}
+
+function takeLabel(row) {
+  const type = [row.manufacturer, row.model, row.icao_type].filter(Boolean).join(" ");
+  return type || row.icao24;
+}
+
+function checkedValue(name) {
+  const input = document.querySelector('input[name="' + name + '"]:checked');
+  return input ? input.value : "";
+}
+
+function readFilter() {
+  const verdicts = {};
+  document.querySelectorAll('input[name="filter-verdict"]').forEach((input) => {
+    verdicts[input.value] = input.checked;
+  });
+  const types = {};
+  document.querySelectorAll('input[name="filter-type"]').forEach((input) => {
+    types[input.value] = input.checked;
+  });
+  return {
+    q: document.getElementById("filter-q").value,
+    from: document.getElementById("filter-from").value,
+    to: document.getElementById("filter-to").value,
+    verdicts,
+    types,
+    manufacturer: document.getElementById("filter-manufacturer").value,
+    audio: checkedValue("filter-audio") || "any",
+    durationMin: document.getElementById("filter-duration-min").value,
+    durationMax: document.getElementById("filter-duration-max").value,
+    snapshot: checkedValue("filter-snapshot") || "any",
+    lookup: checkedValue("filter-lookup") || "any"
+  };
+}
+
+function filterActive(filter) {
+  if (filter.q.trim()) return true;
+  if (filter.from || filter.to) return true;
+  if (Object.values(filter.verdicts).some((on) => !on)) return true;
+  if (Object.values(filter.types).some(Boolean)) return true;
+  if (filter.manufacturer.trim()) return true;
+  if (filter.audio !== "any") return true;
+  if (filter.durationMin !== "" || filter.durationMax !== "") return true;
+  if (filter.snapshot !== "any") return true;
+  if (filter.lookup !== "any") return true;
+  return false;
+}
+
+function matchesFilter(row, filter) {
+  const q = filter.q.trim().toLowerCase();
+  if (q) {
+    const hay = [
+      row.icao24, row.callsign, row.reg, row.manufacturer, row.model,
+      row.submodel, row.icao_type, row.note, row.wav_path
+    ].filter((part) => part != null && part !== "").join(" ").toLowerCase();
+    if (!hay.includes(q)) return false;
+  }
+  const day = String(row.started_at || "").slice(0, 10);
+  if (filter.from && (!day || day < filter.from)) return false;
+  if (filter.to && (!day || day > filter.to)) return false;
+  const allVerdicts = Object.values(filter.verdicts).every(Boolean);
+  if (!allVerdicts && !filter.verdicts[row.verdict || "unreviewed"]) return false;
+  const chosenTypes = Object.entries(filter.types).filter(([, on]) => on).map(([name]) => name);
+  if (chosenTypes.length && !chosenTypes.includes(row.icao_type || "")) return false;
+  const maker = filter.manufacturer.trim().toLowerCase();
+  if (maker && !String(row.manufacturer || "").toLowerCase().includes(maker)) return false;
+  if (filter.audio === "yes" && !row.wav_path) return false;
+  if (filter.audio === "no" && row.wav_path) return false;
+  if (filter.durationMin !== "") {
+    const min = Number(filter.durationMin);
+    if (!Number.isFinite(row.audio_duration_s) || row.audio_duration_s < min) return false;
+  }
+  if (filter.durationMax !== "") {
+    const max = Number(filter.durationMax);
+    if (!Number.isFinite(row.audio_duration_s) || row.audio_duration_s > max) return false;
+  }
+  if (filter.snapshot === "yes" && !row.has_snapshot) return false;
+  if (filter.snapshot === "no" && row.has_snapshot) return false;
+  if (filter.lookup === "hit" && row.lookup_hit !== true) return false;
+  if (filter.lookup === "miss" && row.lookup_hit !== false) return false;
+  return true;
+}
+
+function visibleTakes() {
+  const filter = readFilter();
+  return state.takes.filter((row) => matchesFilter(row, filter));
+}
+
+function takesStatus() {
+  const shown = visibleTakes().length;
+  const total = state.takeTotal || state.takes.length;
+  if (shown === state.takes.length && state.takes.length === total) return total + " takes";
+  return shown + " of " + total + " takes";
+}
+
+function typeChoices() {
+  const values = new Set();
+  for (const row of state.takes) values.add(row.icao_type || "");
+  return [...values].sort((a, b) => a.localeCompare(b));
+}
+
+function renderTypeChips() {
+  const box = document.getElementById("filter-types");
+  const previous = new Set(
+    [...box.querySelectorAll("input:checked")].map((input) => input.value)
+  );
+  box.replaceChildren();
+  const choices = typeChoices();
+  if (!choices.length) return;
+  for (const value of choices) {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.name = "filter-type";
+    input.value = value;
+    input.checked = previous.has(value);
+    input.addEventListener("change", onFilterInput);
+    label.append(input, document.createTextNode(value || "No type"));
+    box.append(label);
+  }
+}
+
+function onFilterInput() {
+  const filter = readFilter();
+  const shown = visibleTakes().length;
+  const total = state.takeTotal || state.takes.length;
+  document.getElementById("filter-count").textContent = shown + " of " + total + " match";
+  const button = document.getElementById("open-filter");
+  button.dataset.active = filterActive(filter) ? "true" : "false";
+  button.textContent = filterActive(filter) ? "Filtered" : "Filter";
+  const status = document.getElementById("status");
+  if (status.textContent !== "Loading chart" && status.textContent !== "Chart tile failed") {
+    status.textContent = takesStatus();
+  }
+  renderTakes();
+}
+
+function renderTakes() {
+  const list = document.getElementById("takes");
+  const rows = visibleTakes();
+  list.replaceChildren();
+  document.getElementById("take-count").textContent = takesStatus();
+  if (!rows.length) {
+    const item = document.createElement("li");
+    item.className = "empty";
+    item.textContent = state.takes.length ? "No recordings match." : "No recordings.";
+    list.append(item);
+    return;
+  }
+  for (const row of rows) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.id = String(row.id);
+    if (state.selected === row.id) button.setAttribute("aria-current", "true");
+    const title = document.createElement("strong");
+    title.textContent = row.icao24 + " · " + takeLabel(row);
+    const meta = document.createElement("small");
+    meta.textContent = row.started_at + (row.verdict ? " · " + row.verdict : "");
+    button.append(title, meta);
+    button.addEventListener("click", () => selectTake(row.id));
+    item.append(button);
+    list.append(item);
+  }
+}
+
+function renderLayers() {
+  const box = document.getElementById("layer-box");
+  const legend = box.querySelector("legend");
+  box.replaceChildren(legend);
+  for (const layer of state.layers) {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = layer.name === "snapshot" ? state.showSnapshot : (layer.name === "sbs-track" ? state.showTrack : state.layerOn[layer.name] !== false);
+    input.addEventListener("change", () => {
+      if (layer.name === "sbs-track") state.showTrack = input.checked;
+      else if (layer.name === "snapshot") state.showSnapshot = input.checked;
+      else state.layerOn[layer.name] = input.checked;
+      draw();
+    });
+    label.append(input, document.createTextNode(" " + layer.name));
+    box.append(label);
+  }
+}
+
+function renderDetail() {
+  const detail = state.detail;
+  const title = document.getElementById("detail-title");
+  const meta = document.getElementById("detail-meta");
+  const note = document.getElementById("detail-note");
+  const player = document.getElementById("player");
+  if (!detail) {
+    title.textContent = "No take selected";
+    meta.textContent = "";
+    note.textContent = "";
+    player.removeAttribute("src");
+    return;
+  }
+  title.textContent = detail.icao24 + " · " + takeLabel(detail);
+  const bits = [detail.callsign, detail.reg, detail.started_at].filter(Boolean);
+  meta.textContent = bits.join(" · ");
+  note.textContent = detail.note || "";
+  player.src = "/takes/" + detail.id + "/play";
+  for (const button of document.querySelectorAll(".verdict")) {
+    button.setAttribute("aria-pressed", button.dataset.verdict === detail.verdict ? "true" : "false");
+  }
+}
+
+async function loadTakes() {
+  const payload = await getJson("/takes?limit=1000");
+  state.takes = payload.takes;
+  state.takeTotal = payload.total == null ? payload.takes.length : payload.total;
+  renderTypeChips();
+  onFilterInput();
+}
+
+function resetChartView() {
+  state.panX = 0;
+  state.panY = 0;
+  state.zoom = null;
+  state.chartZoomMax = null;
+  state.tileFailed = false;
+  chartPending = false;
+  chartProbe += 1;
+}
+
+async function selectTake(id) {
+  state.selected = id;
+  resetChartView();
+  state.plotScale = 1;
+  renderTakes();
+  const [detail, track, layers] = await Promise.all([
+    getJson("/takes/" + id),
+    getJson("/takes/" + id + "/track"),
+    getJson("/layers?take_id=" + id)
+  ]);
+  state.detail = detail;
+  state.track = track;
+  state.layers = layers.layers;
+  for (const layer of state.layers) {
+    if (layer.source === "join" && state.layerOn[layer.name] === undefined) {
+      state.layerOn[layer.name] = true;
+    }
+  }
+  renderLayers();
+  renderDetail();
+  await loadAirways();
+  draw();
+}
+
+function trackBox() {
+  const points = [];
+  if (state.track) {
+    for (const point of state.track.points) points.push(point);
+    const fence = state.track.fence;
+    if (fence) {
+      const dLat = fence.radius_km / 110.54;
+      const dLon = fence.radius_km / (111.32 * Math.cos(fence.lat * Math.PI / 180));
+      points.push({ lat: fence.lat - dLat, lon: fence.lon - dLon });
+      points.push({ lat: fence.lat + dLat, lon: fence.lon + dLon });
+    }
+  }
+  if (!points.length) return null;
+  let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+  for (const point of points) {
+    minLat = Math.min(minLat, point.lat);
+    maxLat = Math.max(maxLat, point.lat);
+    minLon = Math.min(minLon, point.lon);
+    maxLon = Math.max(maxLon, point.lon);
+  }
+  return { minLat, maxLat, minLon, maxLon };
+}
+
+async function loadAirways() {
+  const box = trackBox();
+  if (!box) {
+    state.airways = [];
+    return;
+  }
+  const level = state.showHigh ? "all" : "low";
+  const query = new URLSearchParams({
+    min_lat: box.minLat,
+    max_lat: box.maxLat,
+    min_lon: box.minLon,
+    max_lon: box.maxLon,
+    level
+  });
+  const payload = await getJson("/airways?" + query.toString());
+  state.airwaysAvailable = payload.available;
+  state.airways = payload.segments || [];
+  document.getElementById("airway-box").hidden = !payload.available;
+}
+
+function lonTile(lon, z) {
+  return ((lon + 180) / 360) * 2 ** z;
+}
+function latTile(lat, z) {
+  const rad = lat * Math.PI / 180;
+  const merc = Math.log(Math.tan(rad) + 1 / Math.cos(rad));
+  return (1 - merc / Math.PI) / 2 * 2 ** z;
+}
+
+function fitZoom(box, zmin, zmax, width, height) {
+  let chosen = zmin;
+  for (let z = zmax; z >= zmin; z -= 1) {
+    const pxW = Math.abs(lonTile(box.maxLon, z) - lonTile(box.minLon, z)) * 256;
+    const pxH = Math.abs(latTile(box.minLat, z) - latTile(box.maxLat, z)) * 256;
+    if (pxW <= width * 0.82 && pxH <= height * 0.82) {
+      chosen = z;
+      break;
+    }
+  }
+  return chosen;
+}
+
+// A cached FAA chart tile is a JPEG. An empty level is a small transparent PNG.
+function isChartTile(bytes) {
+  return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8;
+}
+
+async function chartZoomCap(service, box, zmin, zmax) {
+  const clon = (box.minLon + box.maxLon) / 2;
+  const clat = (box.minLat + box.maxLat) / 2;
+  for (let z = zmax; z >= zmin; z -= 1) {
+    const x = Math.floor(lonTile(clon, z));
+    const y = Math.floor(latTile(clat, z));
+    try {
+      const response = await fetch(tileSrc(service, z, y, x));
+      if (!response.ok) continue;
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (isChartTile(bytes)) return z;
+    } catch (error) {
+      return null;
+    }
+  }
+  return zmin;
+}
+
+function ensureChartZoom(box, width, height) {
+  const [zmin, zmax] = ZOOMS[state.basemap];
+  if (state.zoom !== null) return true;
+  if (state.chartZoomMax !== null) {
+    state.zoom = fitZoom(box, zmin, Math.min(zmax, state.chartZoomMax), width, height);
+    return true;
+  }
+  if (chartPending) return false;
+  chartPending = true;
+  const token = chartProbe;
+  const service = SERVICES[state.basemap];
+  const basemap = state.basemap;
+  chartZoomCap(service, box, zmin, zmax).then((cap) => {
+    if (token !== chartProbe || state.basemap !== basemap) return;
+    chartPending = false;
+    const limit = cap === null ? zmax : cap;
+    state.chartZoomMax = limit;
+    const live = trackBox() || box;
+    state.zoom = fitZoom(live, zmin, limit, canvas.clientWidth, canvas.clientHeight);
+    draw();
+  });
+  return false;
+}
+
+function sizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  canvas.width = Math.max(1, Math.floor(width * dpr));
+  canvas.height = Math.max(1, Math.floor(height * dpr));
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, width, height };
+}
+
+function circlePoints(lat, lon, radiusKm) {
+  const points = [];
+  for (let step = 0; step < 64; step += 1) {
+    const bearing = (step / 64) * 2 * Math.PI;
+    const distance = radiusKm / 6371;
+    const lat1 = lat * Math.PI / 180;
+    const lon1 = lon * Math.PI / 180;
+    const lat2 = Math.asin(Math.sin(lat1) * Math.cos(distance) + Math.cos(lat1) * Math.sin(distance) * Math.cos(bearing));
+    const lon2 = lon1 + Math.atan2(Math.sin(bearing) * Math.sin(distance) * Math.cos(lat1), Math.cos(distance) - Math.sin(lat1) * Math.sin(lat2));
+    points.push({ lat: lat2 * 180 / Math.PI, lon: lon2 * 180 / Math.PI });
+  }
+  return points;
+}
+
+function draw() {
+  if (painting) {
+    paintQueued = true;
+    return;
+  }
+  painting = true;
+  try {
+    paint();
+  } finally {
+    painting = false;
+    if (paintQueued) {
+      paintQueued = false;
+      draw();
+    }
+  }
+}
+
+function paint() {
+  const { ctx, width, height } = sizeCanvas();
+  ctx.clearRect(0, 0, width, height);
+  state.hits = [];
+  const box = trackBox();
+  const credit = document.getElementById("credit");
+  const status = document.getElementById("status");
+  if (!box || !state.track) {
+    credit.textContent = "";
+    return;
+  }
+  if (state.basemap !== "plot" && state.zoom === null) {
+    const ready = ensureChartZoom(box, width, height);
+    if (!ready) {
+      credit.textContent = CREDIT;
+      status.textContent = "Loading chart";
+      return;
+    }
+  }
+  const project = makeProjector(box, width, height);
+  if (state.basemap !== "plot") {
+    credit.textContent = CREDIT;
+    drawTiles(ctx, project, width, height);
+    status.textContent = state.tileFailed ? "Chart tile failed" : takesStatus();
+  } else {
+    credit.textContent = "";
+    if (!state.tileFailed) status.textContent = takesStatus();
+  }
+  drawAirways(ctx, project);
+  drawFence(ctx, project);
+  drawJoinLayers(ctx, project);
+  if (state.showSnapshot) drawSnapshot(ctx, project);
+  if (state.showTrack) drawTrack(ctx, project);
+}
+
+function makeProjector(box, width, height) {
+  if (state.basemap === "plot") {
+    const origin = {
+      lat: (box.minLat + box.maxLat) / 2,
+      lon: (box.minLon + box.maxLon) / 2
+    };
+    const samples = [
+      [box.minLat, box.minLon],
+      [box.maxLat, box.maxLon],
+      [box.minLat, box.maxLon],
+      [box.maxLat, box.minLon]
+    ];
+    let maxX = 1;
+    let maxY = 1;
+    for (const [lat, lon] of samples) {
+      const x = Math.abs((lon - origin.lon) * Math.cos(origin.lat * Math.PI / 180) * 111320);
+      const y = Math.abs((lat - origin.lat) * 110540);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    }
+    const base = Math.max((maxX * 2) / (width * 0.82), (maxY * 2) / (height * 0.82));
+    const metersPerPx = base / state.plotScale;
+    return function project(lat, lon) {
+      const x = (lon - origin.lon) * Math.cos(origin.lat * Math.PI / 180) * 111320;
+      const y = (lat - origin.lat) * 110540;
+      return [width / 2 + x / metersPerPx + state.panX, height / 2 - y / metersPerPx + state.panY];
+    };
+  }
+  const z = state.zoom;
+  const clon = (box.minLon + box.maxLon) / 2;
+  const clat = (box.minLat + box.maxLat) / 2;
+  const originX = lonTile(clon, z) * 256 - width / 2;
+  const originY = latTile(clat, z) * 256 - height / 2;
+  const project = function project(lat, lon) {
+    return [lonTile(lon, z) * 256 - originX + state.panX, latTile(lat, z) * 256 - originY + state.panY];
+  };
+  project.z = z;
+  project.originX = originX;
+  project.originY = originY;
+  project.service = SERVICES[state.basemap];
+  return project;
+}
+
+function drawTiles(ctx, project, width, height) {
+  const z = project.z;
+  const left = Math.floor((project.originX - state.panX) / 256);
+  const top = Math.floor((project.originY - state.panY) / 256);
+  const right = Math.floor((project.originX - state.panX + width) / 256);
+  const bottom = Math.floor((project.originY - state.panY + height) / 256);
+  const limit = 2 ** z;
+  for (let x = left; x <= right; x += 1) {
+    for (let y = top; y <= bottom; y += 1) {
+      if (x < 0 || y < 0 || x >= limit || y >= limit) continue;
+      const image = tileImage(project.service, z, y, x);
+      const screenX = x * 256 - project.originX + state.panX;
+      const screenY = y * 256 - project.originY + state.panY;
+      if (image.complete && image.naturalWidth) ctx.drawImage(image, screenX, screenY, 256, 256);
+    }
+  }
+}
+
+function tileImage(service, z, y, x) {
+  const key = service + "/" + z + "/" + y + "/" + x;
+  const cached = tileCache.get(key);
+  if (cached) return cached;
+  const image = new Image();
+  image.onload = () => draw();
+  image.onerror = () => {
+    state.tileFailed = true;
+    draw();
+  };
+  image.src = tileSrc(service, z, y, x);
+  tileCache.set(key, image);
+  return image;
+}
+
+function strokePath(ctx, project, points, indexes, color, width) {
+  if (!indexes || indexes.length < 2) return;
+  ctx.beginPath();
+  indexes.forEach((index, order) => {
+    const point = points[index];
+    const [x, y] = project(point.lat, point.lon);
+    if (order === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.strokeStyle = "rgba(255,253,248,0.9)";
+  ctx.lineWidth = width + 3;
+  ctx.stroke();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.stroke();
+}
+
+function drawTrack(ctx, project) {
+  const track = state.track;
+  if (!track) return;
+  for (const group of track.paths) strokePath(ctx, project, track.points, group, "#c2410c", 2.5);
+  track.points.forEach((point, index) => {
+    const [x, y] = project(point.lat, point.lon);
+    ctx.beginPath();
+    ctx.fillStyle = "#fffdf8";
+    ctx.arc(x, y, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.fillStyle = "#9a3412";
+    ctx.arc(x, y, 4, 0, Math.PI * 2);
+    ctx.fill();
+    state.hits.push({ kind: "point", x, y, r: 8, point });
+  });
+}
+
+function drawFence(ctx, project) {
+  const fence = state.track && state.track.fence;
+  if (!fence) return;
+  const ring = circlePoints(fence.lat, fence.lon, fence.radius_km);
+  ctx.beginPath();
+  ring.forEach((point, index) => {
+    const [x, y] = project(point.lat, point.lon);
+    if (index === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.closePath();
+  ctx.strokeStyle = "#0f766e";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+}
+
+function drawSnapshot(ctx, project) {
+  const layer = state.layers.find((item) => item.name === "snapshot");
+  if (!layer) return;
+  for (const point of layer.points || []) {
+    const [x, y] = project(point.lat, point.lon);
+    ctx.fillStyle = "#0f766e";
+    ctx.fillRect(x - 5, y - 5, 10, 10);
+    state.hits.push({ kind: "point", x, y, r: 8, point });
+  }
+}
+
+function drawJoinLayers(ctx, project) {
+  for (const layer of state.layers) {
+    if (layer.source !== "join" || state.layerOn[layer.name] === false) continue;
+    const points = layer.points || [];
+    if (layer.geometry === "path") {
+      const groups = layer.paths || [points.map((_, index) => index)];
+      for (const group of groups) strokePath(ctx, project, points, group, "#a16207", 2);
+    }
+    points.forEach((point) => {
+      const [x, y] = project(point.lat, point.lon);
+      ctx.beginPath();
+      ctx.fillStyle = "#a16207";
+      ctx.arc(x, y, 3, 0, Math.PI * 2);
+      ctx.fill();
+      state.hits.push({ kind: "point", x, y, r: 8, point });
+    });
+  }
+}
+
+function airwayHigh(segment) {
+  const letter = (segment.airway_id || "").charAt(0);
+  return letter === "J" || letter === "Q";
+}
+
+function drawAirways(ctx, project) {
+  for (const segment of state.airways) {
+    const high = airwayHigh(segment);
+    if (high && !state.showHigh) continue;
+    if (!high && !state.showLow) continue;
+    const a = project(segment.lat1, segment.lon1);
+    const b = project(segment.lat2, segment.lon2);
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]);
+    ctx.lineTo(b[0], b[1]);
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "rgba(255,253,248,0.9)";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.strokeStyle = high ? "#6d28d9" : "#1d4e89";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    state.hits.push({ kind: "segment", a, b, segment });
+  }
+}
+
+function hover(event) {
+  const rect = canvas.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  let found = null;
+  for (const hit of state.hits) {
+    if (hit.kind === "point") {
+      const dx = x - hit.x;
+      const dy = y - hit.y;
+      if (dx * dx + dy * dy <= hit.r * hit.r) found = hit;
+    } else if (distanceToSegment(x, y, hit.a, hit.b) < 8) {
+      found = hit;
+    }
+  }
+  if (!found) {
+    tip.hidden = true;
+    return;
+  }
+  tip.hidden = false;
+  tip.style.left = (event.clientX + 12) + "px";
+  tip.style.top = (event.clientY + 12) + "px";
+  tip.textContent = found.kind === "point" ? pointText(found.point) : segmentText(found.segment);
+}
+
+function pointText(point) {
+  const parts = [];
+  if (point.recv_at) parts.push(point.recv_at);
+  if (point.alt_ft != null) parts.push(point.alt_ft + " ft");
+  if (point.track_deg != null) parts.push("track " + point.track_deg);
+  if (point.gs_kt != null) parts.push(point.gs_kt + " kt");
+  if (point.label) parts.push(String(point.label));
+  if (point.alt != null) parts.push("alt " + point.alt);
+  if (point.note) parts.push(String(point.note));
+  parts.push(point.lat.toFixed(4) + ", " + point.lon.toFixed(4));
+  return parts.join(" · ");
+}
+
+function segmentText(segment) {
+  const parts = [segment.airway_id, segment.from_ident + "–" + segment.to_ident];
+  if (segment.mea) parts.push("MEA " + segment.mea);
+  if (segment.course) parts.push("course " + segment.course);
+  return parts.join(" · ");
+}
+
+function distanceToSegment(x, y, a, b) {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const length = dx * dx + dy * dy;
+  if (length === 0) return Math.hypot(x - a[0], y - a[1]);
+  let t = ((x - a[0]) * dx + (y - a[1]) * dy) / length;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(x - (a[0] + t * dx), y - (a[1] + t * dy));
+}
+
+document.querySelectorAll('input[name="basemap"]').forEach((input) => {
+  input.addEventListener("change", () => {
+    if (!input.checked) return;
+    state.basemap = input.value;
+    resetChartView();
+    draw();
+  });
+});
+
+document.getElementById("low-airways").addEventListener("change", (event) => {
+  state.showLow = event.target.checked;
+  draw();
+});
+document.getElementById("high-airways").addEventListener("change", async (event) => {
+  state.showHigh = event.target.checked;
+  await loadAirways();
+  draw();
+});
+
+document.querySelectorAll(".verdict").forEach((button) => {
+  button.addEventListener("click", async () => {
+    if (!state.selected) return;
+    await fetch("/takes/" + state.selected + "/verdict", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ verdict: button.dataset.verdict })
+    });
+    await loadTakes();
+    state.detail = await getJson("/takes/" + state.selected);
+    renderDetail();
+  });
+});
+
+canvas.addEventListener("pointerdown", (event) => {
+  state.drag = { x: event.clientX, y: event.clientY, panX: state.panX, panY: state.panY };
+  canvas.setPointerCapture(event.pointerId);
+});
+canvas.addEventListener("pointermove", (event) => {
+  if (state.drag) {
+    state.panX = state.drag.panX + (event.clientX - state.drag.x);
+    state.panY = state.drag.panY + (event.clientY - state.drag.y);
+    draw();
+    tip.hidden = true;
+    return;
+  }
+  hover(event);
+});
+canvas.addEventListener("pointerup", () => { state.drag = null; });
+canvas.addEventListener("wheel", (event) => {
+  event.preventDefault();
+  if (state.basemap === "plot") {
+    state.plotScale *= event.deltaY > 0 ? 0.9 : 1.1;
+    state.plotScale = Math.max(0.25, Math.min(8, state.plotScale));
+  } else if (state.zoom !== null) {
+    const [zmin, publishedMax] = ZOOMS[state.basemap];
+    const zmax = state.chartZoomMax == null ? publishedMax : Math.min(publishedMax, state.chartZoomMax);
+    const next = state.zoom + (event.deltaY > 0 ? -1 : 1);
+    state.zoom = Math.max(zmin, Math.min(zmax, next));
+  }
+  draw();
+}, { passive: false });
+window.addEventListener("resize", draw);
+
+document.getElementById("open-filter").addEventListener("click", () => {
+  renderTypeChips();
+  onFilterInput();
+  document.getElementById("filter-dialog").showModal();
+  document.getElementById("filter-q").focus();
+});
+document.getElementById("filter-form").addEventListener("input", onFilterInput);
+document.getElementById("filter-clear").addEventListener("click", () => {
+  document.getElementById("filter-form").reset();
+  document.querySelectorAll('input[name="filter-type"]').forEach((input) => {
+    input.checked = false;
+  });
+  onFilterInput();
+});
+
+loadTakes().then(() => {
+  if (state.takes.length) return selectTake(state.takes[0].id);
+  return getJson("/airways?min_lat=0&max_lat=0&min_lon=0&max_lon=0&level=low").then((payload) => {
+    state.airwaysAvailable = payload.available;
+    document.getElementById("airway-box").hidden = !payload.available;
+  });
+}).catch((error) => {
+  document.getElementById("status").textContent = String(error);
+});
+</script>
+</body>
+</html>

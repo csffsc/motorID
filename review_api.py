@@ -1,4 +1,4 @@
-"""Localhost review API for training takes.
+"""Localhost review API and visual console for training takes.
 
 Reads the catalog and the WAV next to it. Posting a verdict writes the reviews
 table only and does not rewrite sbs_lines or derived. Binds 127.0.0.1 only.
@@ -10,15 +10,19 @@ import argparse
 import json
 import os
 import urllib.parse
+import wave
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from catalog import Catalog, resolve_db_path
+from console_tracks import layer_list, track_payload, transcode_wav_to_pcm16
+from nasr_airways import airways_in_box, nasr_directory
 
 LOOPBACK = "127.0.0.1"
 DEFAULT_PORT = 8765
 VERDICTS = frozenset({"good", "bad", "unsure"})
 _MAX_BODY = 65536
+CONSOLE_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "console", "index.html")
 
 
 class WavPathError(Exception):
@@ -49,18 +53,30 @@ def resolve_wav(catalog_dir: str, wav_path) -> str:
     return candidate
 
 
+def _flag(value):
+    if value is None:
+        return None
+    return bool(value)
+
+
 def _summary(row: dict) -> dict:
     return {
         "id": row["id"],
         "started_at": row["started_at"],
         "icao24": row["icao24"],
         "wav_path": row["wav_path"],
+        "audio_duration_s": row["audio_duration_s"],
         "audio_mean": row["audio_mean"],
         "audio_range": row["audio_range"],
         "manufacturer": row["manufacturer"],
         "model": row["model"],
         "submodel": row["submodel"],
         "icao_type": row["icao_type"],
+        "callsign": row["callsign"],
+        "reg": row["reg"],
+        "lookup_hit": _flag(row["lookup_hit"]),
+        "has_snapshot": bool(row["has_snapshot"]),
+        "note": row["note"],
         "verdict": row["verdict"],
     }
 
@@ -69,7 +85,7 @@ def _detail(row: dict) -> dict:
     body = _summary(row)
     body["callsign"] = row["callsign"]
     body["reg"] = row["reg"]
-    body["lookup_hit"] = bool(row["lookup_hit"])
+    body["lookup_hit"] = _flag(row["lookup_hit"])
     body["has_snapshot"] = bool(row["has_snapshot"])
     body["note"] = row["note"]
     body["reviewed_at"] = row["reviewed_at"]
@@ -86,6 +102,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parts, query = _split(self.path)
+        if not parts:
+            self._page()
+            return
+        if parts == ["layers"]:
+            self._layers(query)
+            return
+        if parts == ["airways"]:
+            self._airways(query)
+            return
         if parts == ["takes"]:
             self._list(query)
             return
@@ -108,6 +133,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._snapshot(take_id)
             elif action == "audio":
                 self._audio(take_id)
+            elif action == "track":
+                self._track(take_id)
+            elif action == "play":
+                self._play(take_id)
             else:
                 self._json(404, {"error": "not found"})
             return
@@ -150,7 +179,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "limit must be a positive integer"})
             return
         rows = self.catalog.list_review_rows(limit)
-        self._json(200, {"takes": [_summary(row) for row in rows]})
+        self._json(200, {"takes": [_summary(row) for row in rows], "total": self.catalog.take_count()})
 
     def _detail_route(self, take_id: int) -> None:
         row = self.catalog.review_row(take_id)
@@ -176,18 +205,72 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
         self._json(200, snap["payload"])
 
-    def _audio(self, take_id: int) -> None:
+    def _page(self) -> None:
+        if not os.path.isfile(CONSOLE_PAGE):
+            self._json(404, {"error": "not found"})
+            return
+        with open(CONSOLE_PAGE, "rb") as handle:
+            body = handle.read()
+        self._bytes(200, body, "text/html; charset=utf-8")
+
+    def _layers(self, query) -> None:
+        take_id = _query_take_id(query)
+        if take_id is None:
+            self._json(400, {"error": "take_id must be a positive integer"})
+            return
+        payload = layer_list(self.catalog, take_id)
+        if payload is None:
+            self._json(404, {"error": "take not found"})
+            return
+        self._json(200, payload)
+
+    def _track(self, take_id: int) -> None:
+        payload = track_payload(self.catalog, take_id)
+        if payload is None:
+            self._json(404, {"error": "take not found"})
+            return
+        self._json(200, payload)
+
+    def _airways(self, query) -> None:
+        directory = nasr_directory()
+        if directory is None:
+            self._json(200, {"available": False, "segments": []})
+            return
+        box = _query_box(query)
+        if box is None:
+            self._json(400, {"error": "min_lat, max_lat, min_lon, and max_lon are required"})
+            return
+        level = query.get("level", ["low"])[0]
+        if level not in ("low", "all"):
+            self._json(400, {"error": "level must be low or all"})
+            return
+        try:
+            segments = airways_in_box(directory, *box, level)
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        if segments is None:
+            self._json(200, {"available": False, "segments": []})
+            return
+        self._json(200, {"available": True, "level": level, "segments": segments})
+
+    def _wav_file(self, take_id: int):
         row = self.catalog.review_row(take_id)
         if row is None:
             self._json(404, {"error": "take not found"})
-            return
+            return None
         try:
-            path = resolve_wav(self.catalog_dir, row["wav_path"])
+            return resolve_wav(self.catalog_dir, row["wav_path"])
         except WavPathError as exc:
             if exc.status == 403:
                 self._json(403, {"error": "path not allowed"})
             else:
                 self._json(404, {"error": "audio not found"})
+            return None
+
+    def _audio(self, take_id: int) -> None:
+        path = self._wav_file(take_id)
+        if path is None:
             return
         size = os.path.getsize(path)
         self.send_response(200)
@@ -200,6 +283,17 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 if not chunk:
                     break
                 self.wfile.write(chunk)
+
+    def _play(self, take_id: int) -> None:
+        path = self._wav_file(take_id)
+        if path is None:
+            return
+        try:
+            body = transcode_wav_to_pcm16(path)
+        except (wave.Error, EOFError):
+            self._json(500, {"error": "audio not playable"})
+            return
+        self._bytes(200, body, "audio/wav")
 
     def _read_json(self):
         raw_length = self.headers.get("Content-Length")
@@ -221,13 +315,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return None
         return payload
 
-    def _json(self, status: int, payload) -> None:
-        body = json.dumps(payload).encode("utf-8")
+    def _bytes(self, status: int, body: bytes, content_type: str) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _json(self, status: int, payload) -> None:
+        self._bytes(status, json.dumps(payload).encode("utf-8"), "application/json")
 
 
 def _split(path: str):
@@ -241,6 +337,27 @@ def _take_id(text: str):
     if not text.isdigit():
         return None
     return int(text)
+
+
+def _query_take_id(query):
+    raw = query.get("take_id", [None])[0]
+    if raw is None or not str(raw).isdigit() or int(raw) < 1:
+        return None
+    return int(raw)
+
+
+def _query_box(query):
+    keys = ("min_lat", "max_lat", "min_lon", "max_lon")
+    values = []
+    for key in keys:
+        raw = query.get(key, [None])[0]
+        if raw is None:
+            return None
+        try:
+            values.append(float(raw))
+        except ValueError:
+            return None
+    return tuple(values)
 
 
 def make_server(catalog: Catalog, host: str = LOOPBACK, port: int = DEFAULT_PORT):
