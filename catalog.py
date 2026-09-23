@@ -222,14 +222,23 @@ def audio_fields_from_stdout(stdout: str, device: Optional[str], duration_s):
 
 
 class Catalog:
-    def __init__(self, path: str, faa_db_path: str | None = None):
+    def __init__(
+        self,
+        path: str,
+        faa_db_path: str | None = None,
+        sqlite_timeout: float = 5.0,
+    ):
         self.path = path
         self.faa_db_path = faa_db_path
         parent = os.path.dirname(os.path.abspath(path))
         if parent:
             os.makedirs(parent, exist_ok=True)
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._conn = sqlite3.connect(
+            path,
+            timeout=float(sqlite_timeout),
+            check_same_thread=False,
+        )
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")

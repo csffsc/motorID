@@ -500,6 +500,12 @@ class AdsbdbTests(unittest.TestCase):
         self.assertIsNone(second["reg"])
         self.assertIsNone(first["model"])
 
+    def test_429_and_5xx_are_transient(self):
+        body = b'{"response":"unknown aircraft"}'
+        for status in (429, 500, 503):
+            with self.subTest(status=status):
+                self.assertIsNone(classify_response(status, body))
+
     def test_fetch_opener_gets_the_aircraft_url_only(self):
         seen = []
 

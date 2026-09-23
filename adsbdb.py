@@ -53,6 +53,8 @@ def classify_response(status: int, body):
     """
     if status == 404:
         return {"hit": False, "aircraft": None}
+    if status is not None and int(status) >= 400:
+        return None
     if isinstance(body, bytes):
         try:
             text = body.decode("utf-8")

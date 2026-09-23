@@ -1,10 +1,21 @@
-"""Durable adsbdb queue and cache-only catalog primitives."""
+"""Durable adsbdb queue, cache primitives, and asynchronous worker."""
 
 import os
+import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
+from adsbdb_enrichment import AdsbdbEnricher, retry_delay, utc_now
 from catalog import Catalog
+
+
+NOW = datetime(2026, 9, 23, 12, 0, tzinfo=timezone.utc)
+HIT = {
+    "hit": True,
+    "aircraft": {"registration": "N323EZ", "type": "A321 211SL"},
+}
 
 
 class AdsbdbCatalogTests(unittest.TestCase):
@@ -170,6 +181,227 @@ class AdsbdbCatalogTests(unittest.TestCase):
             self.catalog.non_icao_take_ids(),
             [non_icao_first, non_icao_second, only_non_icao],
         )
+
+
+class AdsbdbEnricherTests(unittest.TestCase):
+    def setUp(self):
+        self._old_adsbdb = os.environ.get("MOTORID_ADSBDB")
+        os.environ["MOTORID_ADSBDB"] = "1"
+        self._dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self._dir.name, "motorid.sqlite")
+        self.catalog = Catalog(self.path)
+        self.workers = []
+
+    def tearDown(self):
+        for worker in self.workers:
+            worker.stop(join_timeout=1.0)
+            worker._catalog.close()
+        self.catalog.close()
+        self._dir.cleanup()
+        if self._old_adsbdb is None:
+            os.environ.pop("MOTORID_ADSBDB", None)
+        else:
+            os.environ["MOTORID_ADSBDB"] = self._old_adsbdb
+
+    def _take(self, hex_code="deadbe"):
+        take_id = self.catalog.open_take(hex_code, "t", 4.0, 10000)
+        self.catalog.upsert_derived(take_id, {"addr_non_icao": 0})
+        self.catalog.enqueue_adsbdb_for_take(take_id, NOW.isoformat())
+        return take_id
+
+    def _worker(self, fetch, clock=lambda: NOW):
+        worker = AdsbdbEnricher(
+            self.path,
+            faa_db_path=None,
+            type_table={},
+            fetch=fetch,
+            clock=clock,
+        )
+        self.workers.append(worker)
+        return worker
+
+    def test_retry_delay_caps_at_last_interval(self):
+        self.assertEqual(retry_delay(1), 60)
+        self.assertEqual(retry_delay(2), 300)
+        self.assertEqual(retry_delay(3), 1800)
+        self.assertEqual(retry_delay(20), 1800)
+
+    def test_utc_now_is_timezone_aware_utc(self):
+        now = utc_now()
+        self.assertIs(now.tzinfo, timezone.utc)
+
+    def test_hit_is_cached_recomputed_and_job_deleted_without_transaction_around_fetch(self):
+        take_id = self._take()
+        fetched = []
+        worker = None
+
+        def fetch(hex_code):
+            fetched.append(hex_code)
+            self.assertFalse(worker._catalog._conn.in_transaction)
+            return HIT
+
+        worker = self._worker(fetch)
+        busy_timeout = worker._catalog._conn.execute(
+            "PRAGMA busy_timeout"
+        ).fetchone()[0]
+
+        self.assertEqual(busy_timeout, 0)
+        self.assertTrue(worker.run_once())
+        self.assertEqual(fetched, ["deadbe"])
+        self.assertEqual(self.catalog.adsbdb_cached("deadbe"), HIT)
+        self.assertEqual(self.catalog.derived(take_id)["reg"], "N323EZ")
+        self.assertIsNone(
+            self.catalog.next_adsbdb_job((NOW + timedelta(days=1)).isoformat())
+        )
+
+    def test_authoritative_miss_is_cached_and_job_deleted(self):
+        self._take()
+        miss = {"hit": False, "aircraft": None}
+        worker = self._worker(lambda _hex_code: miss)
+
+        self.assertTrue(worker.run_once())
+        self.assertEqual(self.catalog.adsbdb_cached("deadbe"), miss)
+        self.assertIsNone(
+            self.catalog.next_adsbdb_job((NOW + timedelta(days=1)).isoformat())
+        )
+
+    def test_transient_response_defers_with_exact_backoff(self):
+        self._take()
+        fetched = []
+        worker = self._worker(lambda hex_code: fetched.append(hex_code))
+
+        self.assertTrue(worker.run_once())
+        self.assertEqual(fetched, ["deadbe"])
+        self.assertIsNone(self.catalog.adsbdb_cached("deadbe"))
+        self.assertIsNone(
+            self.catalog.next_adsbdb_job((NOW + timedelta(seconds=59)).isoformat())
+        )
+        job = self.catalog.next_adsbdb_job(
+            (NOW + timedelta(seconds=60)).isoformat()
+        )
+        self.assertEqual(job["attempts"], 1)
+        self.assertEqual(
+            job["next_attempt_at"],
+            (NOW + timedelta(seconds=60)).isoformat(),
+        )
+
+    def test_duplicate_hexes_fetch_once_and_refresh_every_real_take(self):
+        first = self._take("DEADBE")
+        second = self._take(" deadbe ")
+        fetched = []
+        worker = self._worker(
+            lambda hex_code: fetched.append(hex_code) or HIT,
+        )
+
+        self.assertTrue(worker.run_once())
+        self.assertEqual(fetched, ["deadbe"])
+        self.assertEqual(self.catalog.derived(first)["reg"], "N323EZ")
+        self.assertEqual(self.catalog.derived(second)["reg"], "N323EZ")
+
+    def test_restart_processes_persisted_transient_job(self):
+        self._take()
+        first = self._worker(lambda _hex_code: None)
+        self.assertTrue(first.run_once())
+        first._catalog.close()
+        self.workers.remove(first)
+
+        later = NOW + timedelta(seconds=60)
+        fetched = []
+        restarted = self._worker(
+            lambda hex_code: fetched.append(hex_code) or HIT,
+            clock=lambda: later,
+        )
+
+        self.assertTrue(restarted.run_once())
+        self.assertEqual(fetched, ["deadbe"])
+        self.assertEqual(self.catalog.adsbdb_cached("deadbe"), HIT)
+        self.assertIsNone(
+            self.catalog.next_adsbdb_job((later + timedelta(days=1)).isoformat())
+        )
+
+    def test_locked_terminal_write_preserves_job_and_reuses_outcome(self):
+        self._take()
+        fetched = []
+        worker = self._worker(
+            lambda hex_code: fetched.append(hex_code) or HIT,
+        )
+
+        with patch.object(
+            worker._catalog,
+            "store_adsbdb_result",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            self.assertTrue(worker.run_once())
+
+        self.assertEqual(fetched, ["deadbe"])
+        self.assertIsNone(self.catalog.adsbdb_cached("deadbe"))
+        self.assertIsNotNone(
+            self.catalog.next_adsbdb_job((NOW + timedelta(days=1)).isoformat())
+        )
+
+        self.assertTrue(worker.run_once())
+        self.assertEqual(fetched, ["deadbe"])
+        self.assertEqual(self.catalog.adsbdb_cached("deadbe"), HIT)
+        self.assertIsNone(
+            self.catalog.next_adsbdb_job((NOW + timedelta(days=1)).isoformat())
+        )
+
+    def test_stale_job_is_deleted_without_fetch(self):
+        take_id = self._take()
+        self.catalog.upsert_derived(take_id, {"addr_non_icao": 1})
+        worker = self._worker(
+            lambda _hex_code: self.fail("stale job performed HTTP"),
+        )
+
+        self.assertTrue(worker.run_once())
+        self.assertIsNone(
+            self.catalog.next_adsbdb_job((NOW + timedelta(days=1)).isoformat())
+        )
+
+    def test_terminal_cache_is_applied_without_fetch(self):
+        take_id = self._take()
+        self.catalog.store_adsbdb_result("deadbe", HIT)
+        worker = self._worker(
+            lambda _hex_code: self.fail("cached job performed HTTP"),
+        )
+
+        self.assertTrue(worker.run_once())
+        self.assertEqual(self.catalog.derived(take_id)["reg"], "N323EZ")
+        self.assertIsNone(
+            self.catalog.next_adsbdb_job((NOW + timedelta(days=1)).isoformat())
+        )
+
+    def test_no_due_job_returns_false(self):
+        worker = self._worker(
+            lambda _hex_code: self.fail("empty queue performed HTTP"),
+        )
+        self.assertFalse(worker.run_once())
+
+    def test_daemon_start_is_idempotent_and_loop_continues_after_exception(self):
+        worker = self._worker(
+            lambda _hex_code: self.fail("empty queue performed HTTP"),
+        )
+        calls = []
+
+        def run_once():
+            calls.append(None)
+            if len(calls) == 1:
+                raise RuntimeError("worker failure")
+            worker._stop.set()
+            return False
+
+        with (
+            patch.object(worker, "run_once", side_effect=run_once),
+            self.assertLogs("adsbdb_enrichment", level="ERROR"),
+        ):
+            worker.start()
+            thread = worker._thread
+            worker.start()
+            thread.join(timeout=1.0)
+
+        self.assertIs(worker._thread, thread)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__":
