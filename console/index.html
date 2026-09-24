@@ -157,8 +157,10 @@ const TILE_URL = "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/se
 const SERVICES = { sectional: "VFR_Sectional", ifr: "IFR_AreaLow" };
 const ZOOMS = { sectional: [8, 12], ifr: [7, 12] };
 const CREDIT = "Federal Aviation Administration, Aeronautical Information Services";
+const DEFAULT_TIME_ZONE = "America/New_York";
 
 const state = {
+  timeZone: DEFAULT_TIME_ZONE,
   takes: [],
   selected: null,
   detail: null,
@@ -207,6 +209,27 @@ function takeLabel(row) {
   return type || row.icao24;
 }
 
+function formatTakeTime(value) {
+  const raw = String(value || "");
+  const parsed = new Date(raw);
+  if (!raw || Number.isNaN(parsed.getTime())) return raw;
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone: state.timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true,
+      timeZoneName: "short"
+    }).format(parsed);
+  } catch (error) {
+    return raw;
+  }
+}
+
 function renderTakes() {
   const list = document.getElementById("takes");
   list.replaceChildren();
@@ -219,7 +242,8 @@ function renderTakes() {
     const title = document.createElement("strong");
     title.textContent = row.icao24 + " · " + takeLabel(row);
     const meta = document.createElement("small");
-    meta.textContent = row.started_at + (row.verdict ? " · " + row.verdict : "");
+    meta.textContent = formatTakeTime(row.started_at)
+      + (row.verdict ? " · " + row.verdict : "");
     button.append(title, meta);
     button.addEventListener("click", () => selectTake(row.id));
     item.append(button);
@@ -269,7 +293,7 @@ function renderDetail() {
     detail.engine_manufacturer,
     engine,
     detail.reg,
-    detail.started_at
+    formatTakeTime(detail.started_at)
   ].filter(Boolean);
   meta.textContent = bits.join(" · ");
   const items = Array.isArray(detail.stcs) ? detail.stcs : [];
@@ -287,6 +311,7 @@ function renderDetail() {
 
 async function loadTakes() {
   const payload = await getJson("/takes?limit=50");
+  state.timeZone = payload.time_zone || DEFAULT_TIME_ZONE;
   state.takes = payload.takes;
   renderTakes();
   document.getElementById("status").textContent = state.takes.length + " takes";
