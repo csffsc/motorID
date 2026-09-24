@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 
 from catalog import Catalog
-from review_api import make_server
+from review_api import DEFAULT_TIME_ZONE, make_server, resolve_time_zone
 
 
 def _derived_row():
@@ -27,11 +27,35 @@ def _derived_row():
     }
 
 
+class TimeZoneConfigTests(unittest.TestCase):
+    def test_default_and_blank_use_new_york(self):
+        self.assertEqual(resolve_time_zone({}), DEFAULT_TIME_ZONE)
+        self.assertEqual(
+            resolve_time_zone({"MOTORID_TIME_ZONE": "   "}),
+            "America/New_York",
+        )
+
+    def test_valid_override_is_returned(self):
+        self.assertEqual(
+            resolve_time_zone({"MOTORID_TIME_ZONE": "UTC"}),
+            "UTC",
+        )
+
+    def test_invalid_override_names_the_setting(self):
+        with self.assertRaisesRegex(ValueError, "MOTORID_TIME_ZONE"):
+            resolve_time_zone({"MOTORID_TIME_ZONE": "Not/A_Zone"})
+
+
 class ReviewApiTests(unittest.TestCase):
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
         self.catalog = Catalog(os.path.join(self._dir.name, "motorid.sqlite"))
-        self.httpd = make_server(self.catalog, "127.0.0.1", 0)
+        self.httpd = make_server(
+            self.catalog,
+            "127.0.0.1",
+            0,
+            time_zone=DEFAULT_TIME_ZONE,
+        )
         host, port = self.httpd.server_address
         self.base = f"http://{host}:{port}"
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -72,6 +96,16 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(self.httpd.server_address[0], "127.0.0.1")
         with self.assertRaises(ValueError):
             make_server(self.catalog, "0.0.0.0", 0)
+        server = make_server(
+            self.catalog,
+            "127.0.0.1",
+            0,
+            time_zone="UTC",
+        )
+        try:
+            self.assertEqual(server.RequestHandlerClass.time_zone, "UTC")
+        finally:
+            server.server_close()
 
     def test_list_empty_then_one_take_with_derived_fields(self):
         status, body, content_type = self.request("GET", "/takes")
@@ -95,7 +129,13 @@ class ReviewApiTests(unittest.TestCase):
 
         status, body, _ = self.request("GET", "/takes?limit=50")
         self.assertEqual(status, 200)
-        listed = json.loads(body)["takes"]
+        payload = json.loads(body)
+        self.assertEqual(payload["time_zone"], "America/New_York")
+        self.assertEqual(
+            payload["takes"][0]["started_at"],
+            "2026-09-22T04:00:00+00:00",
+        )
+        listed = payload["takes"]
         self.assertEqual([row["id"] for row in listed], [take_id, older])
         row = listed[0]
         self.assertEqual(row["started_at"], "2026-09-22T04:00:00+00:00")

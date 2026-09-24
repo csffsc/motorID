@@ -109,6 +109,17 @@ MOTORID_AUDIO_DEVICE=USB .venv/bin/python geofence.py
 
 `.venv/bin/python review_api.py` listens on `127.0.0.1:8765`. Open that address in a browser on the same machine. From a Mac, forward it with `ssh -L 8765:127.0.0.1:8765 sdr@sdrpi` and open `http://127.0.0.1:8765`.
 
+Take times display in `America/New_York` by default, including automatic
+EST/EDT changes. SQLite and API timestamps remain UTC. Set another IANA
+timezone when starting the review API:
+
+```bash
+MOTORID_TIME_ZONE=UTC .venv/bin/python review_api.py
+```
+
+An invalid `MOTORID_TIME_ZONE` stops the review API with a configuration
+error instead of silently showing the wrong time.
+
 The page lists takes, draws each ADS-B position and the path between them, and plays the WAV. The chart toggle is FAA sectional, FAA IFR enroute low, or a plain plot. Chart tiles load in the browser from `tiles.arcgis.com`.
 
 `MOTORID_JOIN_DB` adds layers. A table needs `lat`, `lon`, and `take_id` or `icao24`. `recv_at`, `seq`, or `id` makes it a path. `label`, `alt`, and `note` show on hover.

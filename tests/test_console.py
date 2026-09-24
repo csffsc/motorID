@@ -353,6 +353,18 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("0xff", text)
         self.assertIn("0xd8", text)
 
+    def test_page_formats_configured_take_times(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertIn('const DEFAULT_TIME_ZONE = "America/New_York"', text)
+        self.assertIn("function formatTakeTime", text)
+        self.assertIn("timeZone: state.timeZone", text)
+        self.assertIn('timeZoneName: "short"', text)
+        self.assertIn("formatTakeTime(row.started_at)", text)
+        self.assertIn("formatTakeTime(detail.started_at)", text)
+        self.assertIn("payload.time_zone || DEFAULT_TIME_ZONE", text)
+
 
 if __name__ == "__main__":
     unittest.main()

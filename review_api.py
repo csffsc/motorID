@@ -13,6 +13,7 @@ import urllib.parse
 import wave
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from catalog import Catalog, resolve_db_path
 from console_tracks import layer_list, track_payload, transcode_wav_to_pcm16
@@ -20,6 +21,7 @@ from nasr_airways import airways_in_box, nasr_directory
 
 LOOPBACK = "127.0.0.1"
 DEFAULT_PORT = 8765
+DEFAULT_TIME_ZONE = "America/New_York"
 VERDICTS = frozenset({"good", "bad", "unsure"})
 _MAX_BODY = 65536
 CONSOLE_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "console", "index.html")
@@ -28,6 +30,18 @@ CONSOLE_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "console
 class WavPathError(Exception):
     def __init__(self, status: int):
         self.status = status
+
+
+def resolve_time_zone(environ=None) -> str:
+    env = os.environ if environ is None else environ
+    value = str(env.get("MOTORID_TIME_ZONE") or "").strip()
+    if not value:
+        value = DEFAULT_TIME_ZONE
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(f"invalid MOTORID_TIME_ZONE: {value}") from exc
+    return value
 
 
 def resolve_wav(catalog_dir: str, wav_path) -> str:
@@ -99,6 +113,7 @@ def _utc_now() -> str:
 class ReviewHandler(BaseHTTPRequestHandler):
     catalog: Catalog
     catalog_dir: str
+    time_zone: str
 
     def do_GET(self) -> None:
         parts, query = _split(self.path)
@@ -179,7 +194,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "limit must be a positive integer"})
             return
         rows = self.catalog.list_review_rows(limit)
-        self._json(200, {"takes": [_summary(row) for row in rows]})
+        self._json(
+            200,
+            {
+                "takes": [_summary(row) for row in rows],
+                "time_zone": self.time_zone,
+            },
+        )
 
     def _detail_route(self, take_id: int) -> None:
         row = self.catalog.review_row(take_id)
@@ -360,16 +381,27 @@ def _query_box(query):
     return tuple(values)
 
 
-def make_server(catalog: Catalog, host: str = LOOPBACK, port: int = DEFAULT_PORT):
+def make_server(
+    catalog: Catalog,
+    host: str = LOOPBACK,
+    port: int = DEFAULT_PORT,
+    time_zone=None,
+):
     if host != LOOPBACK:
         raise ValueError("review API binds 127.0.0.1 only")
     catalog_dir = os.path.dirname(os.path.abspath(catalog.path))
+    configured_time_zone = (
+        resolve_time_zone()
+        if time_zone is None
+        else resolve_time_zone({"MOTORID_TIME_ZONE": time_zone})
+    )
 
     class BoundReviewHandler(ReviewHandler):
         pass
 
     BoundReviewHandler.catalog = catalog
     BoundReviewHandler.catalog_dir = catalog_dir
+    BoundReviewHandler.time_zone = configured_time_zone
     server = ThreadingHTTPServer((host, port), BoundReviewHandler)
     bound_host = server.server_address[0]
     if bound_host != LOOPBACK:
