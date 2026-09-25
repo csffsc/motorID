@@ -407,6 +407,12 @@ def track_payload(catalog, take_id: int):
     except KeyError:
         return None
     points = position_points(catalog.sbs_lines(take_id))
+    flight = flight_line(points) or {
+        "lines": [],
+        "heading_deg": None,
+        "ground_speed_kt": None,
+        "altitude_ft": None,
+    }
     return {
         "take_id": int(take_id),
         "fence": {
@@ -416,7 +422,37 @@ def track_payload(catalog, take_id: int):
         },
         "points": points,
         "paths": path_groups(points),
+        "flight": {
+            "lines": flight["lines"],
+            "heading_deg": flight["heading_deg"],
+            "ground_speed_kt": flight["ground_speed_kt"],
+            "altitude_ft": flight["altitude_ft"],
+        },
     }
+
+
+def overview_tracks(catalog, ids) -> dict:
+    """Fitted lines for existing takes, in first-seen id order."""
+    tracks = []
+    seen = set()
+    for take_id in ids:
+        if take_id in seen:
+            continue
+        seen.add(take_id)
+        payload = track_payload(catalog, take_id)
+        if payload is None:
+            continue
+        flight = payload["flight"]
+        tracks.append(
+            {
+                "take_id": payload["take_id"],
+                "lines": flight["lines"],
+                "heading_deg": flight["heading_deg"],
+                "ground_speed_kt": flight["ground_speed_kt"],
+                "altitude_ft": flight["altitude_ft"],
+            }
+        )
+    return {"tracks": tracks}
 
 
 def _pcm16_frames(frames: bytes, width: int) -> bytes:

@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 
 from catalog import Catalog
+from console_tracks import flight_line, position_points
 from review_api import DEFAULT_TIME_ZONE, make_server, resolve_time_zone
 from take_metrics import ClosestMetrics
 
@@ -421,6 +422,84 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(detail["reg"], "N382DN")
         self.assertIs(detail["registry_hit"], True)
         self.assertEqual(detail["serial_number"], "8854")
+
+    def _open_position_take(self, icao24, lat, lon, altitude="1200", ground_speed="90"):
+        take_id = self.catalog.open_take(icao24, "2026-09-22T04:00:00+00:00", 4.0, 10000)
+        self.catalog.insert_sbs_lines(
+            take_id,
+            [
+                {
+                    "recv_at": "2026-09-22T04:00:00+00:00",
+                    "raw": f"MSG,3,{icao24}-a",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": str(lat),
+                        "lon": str(lon),
+                        "altitude": altitude,
+                        "ground_speed": ground_speed,
+                    },
+                },
+                {
+                    "recv_at": "2026-09-22T04:00:20+00:00",
+                    "raw": f"MSG,3,{icao24}-b",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": str(lat + 0.01),
+                        "lon": str(lon),
+                        "altitude": altitude,
+                        "ground_speed": ground_speed,
+                    },
+                },
+            ],
+        )
+        return take_id
+
+    def test_tracks_returns_fitted_lines_for_requested_takes(self):
+        first = self._open_position_take("ac90a8", 42.53, -71.35, "1200", "90")
+        second = self._open_position_take("a12f75", 42.60, -71.20, "4100", "180")
+
+        status, body, content_type = self.request("GET", f"/tracks?ids={second},{first}")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "application/json")
+        tracks = json.loads(body)["tracks"]
+        self.assertEqual([row["take_id"] for row in tracks], [second, first])
+        for row in tracks:
+            expected = flight_line(position_points(self.catalog.sbs_lines(row["take_id"])))
+            self.assertEqual(row["lines"], expected["lines"])
+            self.assertEqual(row["heading_deg"], expected["heading_deg"])
+            self.assertEqual(row["ground_speed_kt"], expected["ground_speed_kt"])
+            self.assertEqual(row["altitude_ft"], expected["altitude_ft"])
+
+        status, body, _ = self.request("GET", f"/tracks?ids={first},999999")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [row["take_id"] for row in json.loads(body)["tracks"]],
+            [first],
+        )
+
+        status, body, _ = self.request("GET", f"/tracks?ids={first},{second},{first}")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [row["take_id"] for row in json.loads(body)["tracks"]],
+            [first, second],
+        )
+
+    def test_tracks_rejects_missing_empty_and_oversized_ids(self):
+        oversized = ",".join(str(index) for index in range(1, 102))
+        for path in (
+            "/tracks",
+            "/tracks?ids=",
+            "/tracks?ids=0",
+            "/tracks?ids=abc",
+            "/tracks?ids=" + oversized,
+        ):
+            with self.subTest(path=path):
+                status, _, content_type = self.request("GET", path)
+                self.assertEqual(status, 400)
+                self.assertEqual(content_type, "application/json")
 
 
 if __name__ == "__main__":

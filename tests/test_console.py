@@ -13,7 +13,7 @@ import urllib.request
 import wave
 
 from catalog import Catalog
-from console_tracks import backfill_closest_metrics
+from console_tracks import backfill_closest_metrics, flight_line
 from geofence import FENCE_CENTER_LAT, FENCE_CENTER_LON
 from review_api import make_server
 
@@ -411,6 +411,10 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(payload["points"][0]["track_deg"], "180")
         self.assertEqual(payload["points"][0]["gs_kt"], "90")
         self.assertEqual(payload["paths"], [[0, 1], [2]])
+        self.assertEqual(
+            payload.get("flight", {}).get("lines"),
+            flight_line(payload["points"])["lines"],
+        )
         self.assertNotIn("no-position", json.dumps(payload["points"]))
         self.assertEqual(_raw_bytes(self.catalog, take_id), before)
         status, _, _ = self.request("GET", "/takes/999/track")
