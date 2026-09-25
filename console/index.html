@@ -879,9 +879,18 @@ function setChecked(id, on) {
   loadCheckedTracks();
 }
 
+function syncPlottedToFilter() {
+  const ids = new Set(visibleTakes().map((row) => row.id));
+  state.checkedIds = state.checkedIds.filter((id) => ids.has(id));
+  state.checkedTracks = state.checkedTracks.filter((row) => ids.has(row.take_id));
+  state.overviewTracks = state.overviewTracks.filter((row) => ids.has(row.take_id));
+}
+
 function onFilterInput() {
   applyFilterDraft();
+  syncPlottedToFilter();
   renderTakes();
+  draw();
   if (state.showFilteredLines) loadOverviewTracks();
   ensurePathRollups();
 }
@@ -909,7 +918,9 @@ async function ensurePathRollups() {
   }
   if (generation !== state.rollupGeneration) return;
   applyFilterDraft();
+  syncPlottedToFilter();
   renderTakes();
+  draw();
   if (state.showFilteredLines) loadOverviewTracks();
 }
 
@@ -1508,6 +1519,8 @@ function flightHasLine(flight) {
 }
 
 function drawSelectedFlight(ctx, project) {
+  const visible = visibleTakes().some((row) => row.id === state.selected);
+  if (!visible) return;
   const flight = state.track && state.track.flight;
   if (flightHasLine(flight)) {
     strokeFlightLine(ctx, project, { take_id: state.track.take_id, lines: flight.lines });

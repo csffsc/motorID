@@ -826,12 +826,26 @@ class ConsoleTests(unittest.TestCase):
         self.assertLess(empty, request)
         self.assertIn("generation !== state.overviewGeneration", loader)
 
+        sync = text[
+            text.index("function syncPlottedToFilter()"):
+            text.index("function onFilterInput()")
+        ]
+        self.assertIn("visibleTakes()", sync)
+        self.assertIn("state.checkedIds", sync)
+        self.assertIn("state.checkedTracks", sync)
+        self.assertIn("state.overviewTracks", sync)
+
         refresh = text[
             text.index("function onFilterInput()"):
             text.index("function renderTakes()")
         ]
+        self.assertLess(refresh.index("syncPlottedToFilter();"), refresh.index("renderTakes();"))
         self.assertLess(
             refresh.index("renderTakes();"),
+            refresh.index("if (state.showFilteredLines) loadOverviewTracks();"),
+        )
+        self.assertLess(
+            refresh.index("draw();"),
             refresh.index("if (state.showFilteredLines) loadOverviewTracks();"),
         )
 
@@ -857,6 +871,10 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("state.track.flight", drawing)
         self.assertLess(
             drawing.index("function drawSelectedFlight("),
+            drawing.index("visibleTakes()"),
+        )
+        self.assertLess(
+            drawing.index("visibleTakes()"),
             drawing.index("state.track.flight"),
         )
         self.assertLess(
@@ -989,6 +1007,8 @@ class ConsoleTests(unittest.TestCase):
             loader.index("if (!filter || !pathBoundsActive(filter)) return;"),
             loader.index('"/tracks?ids="'),
         )
+        self.assertLess(loader.index('"/tracks?ids="'), loader.index("syncPlottedToFilter();"))
+        self.assertLess(loader.index("syncPlottedToFilter();"), loader.index("renderTakes();"))
         self.assertIn("start += 100", loader)
         self.assertIn('addEventListener("click", openFilterDialog)', text)
         band = text[text.index('id="path-band"'):text.index('id="map"')]
