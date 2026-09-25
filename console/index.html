@@ -1200,6 +1200,12 @@ function trackBox() {
       for (const point of line) points.push(point);
     }
   }
+  const flight = state.track && state.track.flight;
+  if (flight) {
+    for (const line of flight.lines || []) {
+      for (const point of line) points.push(point);
+    }
+  }
   if (state.track) {
     for (const point of state.track.points) points.push(point);
     const fence = state.track.fence;
@@ -1387,6 +1393,7 @@ function paint() {
   if (state.showFilteredLines) drawFilteredLines(ctx, project);
   else if (state.showTrack) drawTrack(ctx, project);
   drawCheckedLines(ctx, project);
+  drawSelectedFlight(ctx, project);
 }
 
 function makeProjector(box, width, height) {
@@ -1486,25 +1493,32 @@ function strokePath(ctx, project, points, indexes, color, width) {
 
 function drawCheckedLines(ctx, project) {
   for (const row of state.checkedTracks) {
-    if (row.take_id !== state.selected) strokeFlightLine(ctx, project, row, false);
-  }
-  for (const row of state.checkedTracks) {
-    if (row.take_id === state.selected) strokeFlightLine(ctx, project, row, true);
+    if (row.take_id !== state.selected) strokeFlightLine(ctx, project, row);
   }
 }
 
 function drawFilteredLines(ctx, project) {
   for (const row of state.overviewTracks) {
-    if (row.take_id !== state.selected) strokeFlightLine(ctx, project, row, false);
-  }
-  for (const row of state.overviewTracks) {
-    if (row.take_id === state.selected) strokeFlightLine(ctx, project, row, true);
+    if (row.take_id !== state.selected) strokeFlightLine(ctx, project, row);
   }
 }
 
-function strokeFlightLine(ctx, project, row, selected) {
+function flightHasLine(flight) {
+  return (flight && flight.lines || []).some((line) => line && line.length >= 2);
+}
+
+function drawSelectedFlight(ctx, project) {
+  const flight = state.track && state.track.flight;
+  if (flightHasLine(flight)) {
+    strokeFlightLine(ctx, project, { take_id: state.track.take_id, lines: flight.lines });
+    return;
+  }
+  if (state.showFilteredLines && state.showTrack) drawTrack(ctx, project);
+}
+
+function strokeFlightLine(ctx, project, row) {
   const color = flightColor(row.take_id);
-  const width = selected ? 3.5 : 2;
+  const width = 3.5;
   for (const line of row.lines || []) {
     if (!line || line.length < 2) continue;
     ctx.beginPath();

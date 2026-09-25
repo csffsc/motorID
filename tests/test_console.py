@@ -850,9 +850,18 @@ class ConsoleTests(unittest.TestCase):
         ]
         self.assertIn('kind: "flight"', drawing)
         self.assertIn("take_id: row.take_id", drawing)
+        self.assertIn("row.take_id !== state.selected", drawing)
+        self.assertNotIn("row.take_id === state.selected", drawing)
+        self.assertIn("const width = 3.5", drawing)
+        self.assertNotIn("selected ? 3.5 : 2", text)
+        self.assertIn("state.track.flight", drawing)
         self.assertLess(
-            drawing.index("row.take_id !== state.selected"),
-            drawing.index("row.take_id === state.selected"),
+            drawing.index("function drawSelectedFlight("),
+            drawing.index("state.track.flight"),
+        )
+        self.assertLess(
+            paint.index("drawCheckedLines(ctx, project)"),
+            paint.index("drawSelectedFlight(ctx, project)"),
         )
 
         pointer = text[
@@ -882,6 +891,7 @@ class ConsoleTests(unittest.TestCase):
         ]
         self.assertIn("state.overviewTracks", box)
         self.assertIn("state.showFilteredLines", box)
+        self.assertIn("state.track.flight", box)
 
     def test_sort_groups_type_size_and_flight_color(self):
         status, body, _ = self.request("GET", "/")
@@ -939,16 +949,16 @@ class ConsoleTests(unittest.TestCase):
             text.index("function makeProjector(")
         ]
         self.assertLess(paint.index("drawFilteredLines(ctx, project)"), paint.index("drawCheckedLines(ctx, project)"))
+        self.assertLess(paint.index("drawCheckedLines(ctx, project)"), paint.index("drawSelectedFlight(ctx, project)"))
         drawing = text[
             text.index("function drawCheckedLines("):
             text.index("function drawFilteredLines(")
         ]
-        self.assertLess(
-            drawing.index("row.take_id !== state.selected"),
-            drawing.index("row.take_id === state.selected"),
-        )
-        self.assertIn("strokeFlightLine(ctx, project, row, false)", drawing)
-        self.assertIn("strokeFlightLine(ctx, project, row, true)", drawing)
+        self.assertIn("row.take_id !== state.selected", drawing)
+        self.assertNotIn("row.take_id === state.selected", drawing)
+        self.assertIn("strokeFlightLine(ctx, project, row)", drawing)
+        self.assertNotIn("strokeFlightLine(ctx, project, row, false)", text)
+        self.assertNotIn("strokeFlightLine(ctx, project, row, true)", text)
 
     def test_path_filter_uses_rollup_overlap(self):
         status, body, _ = self.request("GET", "/")
