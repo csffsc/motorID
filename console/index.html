@@ -70,7 +70,7 @@
   #open-filter[data-active="true"] { background: #1c1915; color: #fffdf8; }
   #takes { list-style: none; margin: 0; padding: 0; overflow: auto; }
   #takes li.take-row { display: flex; align-items: stretch; }
-  #takes .plot-path { flex: none; margin: 0 0 0 10px; }
+  #takes .plot-path { flex: none; width: 18px; height: 18px; margin: 14px 0 0 10px; }
   #takes .empty { padding: 12px; color: var(--muted); }
   #takes button {
     flex: 1;
@@ -109,11 +109,17 @@
     border-radius: 999px;
     color: var(--muted);
   }
-  #stage { display: grid; grid-template-rows: auto auto 1fr auto; min-width: 0; min-height: 0; }
+  #stage { display: grid; grid-template-rows: auto 1fr auto; min-width: 0; min-height: 0; }
+  #chart { position: relative; min-width: 0; min-height: 0; }
   #path-band {
+    position: absolute;
+    z-index: 1;
+    top: 0;
+    left: 0;
+    right: 0;
     display: grid;
     grid-template-columns: 1fr 1fr 1fr;
-    background: var(--panel);
+    background: rgba(255, 253, 248, 0.94);
     border-bottom: 3px solid var(--line);
   }
   #path-band[hidden] { display: none; }
@@ -134,6 +140,12 @@
     font-size: 28px;
     font-weight: 650;
     line-height: 1.15;
+  }
+  .path-numbers span {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   #toolbar {
     display: flex;
@@ -263,6 +275,7 @@
       </fieldset>
       <label><input type="checkbox" id="show-filtered-lines"> Filtered flights</label>
     </div>
+    <div id="chart">
     <div id="path-band" hidden>
       <div class="path-division">
         <span class="path-label">Time</span>
@@ -278,6 +291,7 @@
       </div>
     </div>
     <canvas id="map"></canvas>
+    </div>
     <p id="credit"></p>
   </div>
   <section id="detail">
@@ -931,14 +945,21 @@ function renderPathBand() {
   const time = rollup.time || {};
   const elevation = rollup.elevation || {};
   const position = rollup.position || {};
-  const started = formatTakeTime(time.start);
-  const ended = formatTakeTime(time.end);
-  document.getElementById("path-time").textContent = [started, ended].filter(Boolean).join(" – ");
+  fillNumbers("path-time", [formatTakeTime(time.start), formatTakeTime(time.end)]);
   const heights = [elevation.min_ft, elevation.median_ft, elevation.max_ft].filter((value) => value != null);
-  document.getElementById("path-elevation").textContent = heights.length ? heights.join(" · ") + " ft" : "";
-  const start = formatLatLon(position.start);
-  const end = formatLatLon(position.end);
-  document.getElementById("path-position").textContent = [start, end].filter(Boolean).join(" → ");
+  fillNumbers("path-elevation", [heights.length ? heights.join(" · ") + " ft" : ""]);
+  fillNumbers("path-position", [formatLatLon(position.start), formatLatLon(position.end)]);
+}
+
+function fillNumbers(id, lines) {
+  const node = document.getElementById(id);
+  node.replaceChildren();
+  for (const line of lines) {
+    if (!line) continue;
+    const row = document.createElement("span");
+    row.textContent = line;
+    node.append(row);
+  }
 }
 
 async function loadTakes() {
