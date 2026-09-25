@@ -586,6 +586,38 @@ class ConsoleTests(unittest.TestCase):
             with self.subTest(preserved=preserved):
                 self.assertIn(preserved, text)
 
+    def test_invalid_filter_drafts_do_not_replace_applied_filter(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+
+        visible = text[
+            text.index("function visibleTakes()"):
+            text.index("function takesStatus()")
+        ]
+        self.assertIn("state.appliedFilter", visible)
+        self.assertNotIn("readFilter()", visible)
+
+        handler = text[
+            text.index("function onFilterInput()"):
+            text.index("function renderTakes()")
+        ]
+        invalid = handler.index(
+            "if (!validateMetricRanges() || !form.checkValidity())"
+        )
+        early_return = handler.index("return;", invalid)
+        apply_filter = handler.index("state.appliedFilter = filter;")
+        render = handler.index("renderTakes();")
+        self.assertLess(invalid, early_return)
+        self.assertLess(early_return, apply_filter)
+        self.assertLess(apply_filter, render)
+
+        clear = text[
+            text.index('document.getElementById("filter-clear")'):
+            text.index("loadTakes().then")
+        ]
+        self.assertLess(clear.index(".reset()"), clear.index("onFilterInput()"))
+
     def test_page_formats_configured_take_times(self):
         status, body, _ = self.request("GET", "/")
         self.assertEqual(status, 200)

@@ -318,6 +318,7 @@ const DEFAULT_TIME_ZONE = "America/New_York";
 const state = {
   timeZone: DEFAULT_TIME_ZONE,
   takes: [],
+  appliedFilter: null,
   selected: null,
   detail: null,
   track: null,
@@ -503,7 +504,8 @@ function matchesFilter(row, filter) {
 }
 
 function visibleTakes() {
-  const filter = readFilter();
+  const filter = state.appliedFilter;
+  if (!filter) return state.takes;
   return state.takes.filter((row) => matchesFilter(row, filter));
 }
 
@@ -567,12 +569,14 @@ function onFilterInput() {
     return;
   }
   const filter = readFilter();
+  state.appliedFilter = filter;
   const shown = visibleTakes().length;
   const total = state.takeTotal || state.takes.length;
   document.getElementById("filter-count").textContent = shown + " of " + total + " match";
   const button = document.getElementById("open-filter");
-  button.dataset.active = filterActive(filter) ? "true" : "false";
-  button.textContent = filterActive(filter) ? "Filtered" : "Filter";
+  const active = filterActive(state.appliedFilter);
+  button.dataset.active = active ? "true" : "false";
+  button.textContent = active ? "Filtered" : "Filter";
   const status = document.getElementById("status");
   if (status.textContent !== "Loading chart" && status.textContent !== "Chart tile failed") {
     status.textContent = takesStatus();
