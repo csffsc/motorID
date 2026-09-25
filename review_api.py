@@ -17,11 +17,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from catalog import Catalog, resolve_db_path
 from console_tracks import (
+    Pcm16Wav,
     backfill_closest_metrics,
     layer_list,
     overview_tracks,
     track_payload,
-    transcode_wav_to_pcm16,
 )
 from nasr_airways import airways_in_box, nasr_directory
 
@@ -351,11 +351,23 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if path is None:
             return
         try:
-            body = transcode_wav_to_pcm16(path)
+            stream = Pcm16Wav(path)
         except (wave.Error, EOFError):
             self._json(500, {"error": "audio not playable"})
             return
-        self._bytes(200, body, "audio/wav")
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(stream.content_length))
+            self.end_headers()
+            for chunk in stream:
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except (wave.Error, EOFError):
+            return
+        finally:
+            stream.close()
 
     def _read_json(self):
         raw_length = self.headers.get("Content-Length")

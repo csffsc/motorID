@@ -522,6 +522,42 @@ class ConsoleTests(unittest.TestCase):
         with open(path, "rb") as handle:
             self.assertEqual(handle.read(), original)
 
+    def test_play_sends_wav_header_before_converting_frames(self):
+        take_id = self.catalog.open_take("ac90a8", "t", 4.0, 10000)
+        path = os.path.join(self._dir.name, "clip.wav")
+        with wave.open(path, "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(4)
+            handle.setframerate(32000)
+            handle.writeframes(struct.pack("<i", 65536) * 64)
+        self.catalog.patch_audio(take_id, "clip.wav", 32000, 90, "USB", 0.1, 0.2)
+        host, port = self.httpd.server_address
+        release = threading.Event()
+        original = wave.Wave_read.readframes
+
+        def blocked(source, count):
+            release.wait(2)
+            return original(source, count)
+
+        wave.Wave_read.readframes = blocked
+        sock = socket.create_connection((host, port), timeout=2)
+        try:
+            sock.sendall(
+                f"GET /takes/{take_id}/play HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode()
+            )
+            sock.settimeout(0.5)
+            received = b""
+            try:
+                while b"RIFF" not in received and len(received) < 4096:
+                    received += sock.recv(1024)
+            except socket.timeout:
+                pass
+            self.assertIn(b"RIFF", received)
+        finally:
+            release.set()
+            wave.Wave_read.readframes = original
+            sock.close()
+
     def test_nasr_low_airways_skip_gaps_unknowns_and_jets(self):
         nasr = os.path.join(self._dir.name, "nasr")
         os.makedirs(nasr)
