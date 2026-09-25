@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 
 from catalog import Catalog
-from console_tracks import flight_line, position_points
+from console_tracks import flight_line, path_rollup, position_points
 from review_api import DEFAULT_TIME_ZONE, make_server, resolve_time_zone
 from take_metrics import ClosestMetrics
 
@@ -472,6 +472,8 @@ class ReviewApiTests(unittest.TestCase):
             self.assertEqual(row["heading_deg"], expected["heading_deg"])
             self.assertEqual(row["ground_speed_kt"], expected["ground_speed_kt"])
             self.assertEqual(row["altitude_ft"], expected["altitude_ft"])
+            points = position_points(self.catalog.sbs_lines(row["take_id"]))
+            self.assertEqual(row["rollup"], path_rollup(points))
 
         status, body, _ = self.request("GET", f"/tracks?ids={first},999999")
         self.assertEqual(status, 200)

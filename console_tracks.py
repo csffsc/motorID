@@ -177,6 +177,39 @@ def flight_line(points) -> dict | None:
     }
 
 
+def path_rollup(points) -> dict | None:
+    """Start and end time, elevation range, and endpoints for one take."""
+    if not points:
+        return None
+    times = []
+    for point in points:
+        parsed = _parse_time(point.get("recv_at"))
+        if parsed is not None:
+            times.append(parsed)
+    altitudes = []
+    for point in points:
+        number = _float(point.get("alt_ft"))
+        if number is not None:
+            altitudes.append(number)
+    start = points[0]
+    end = points[-1]
+    return {
+        "time": {
+            "start": times[0].isoformat() if times else None,
+            "end": times[-1].isoformat() if times else None,
+        },
+        "elevation": {
+            "min_ft": int(round(min(altitudes))) if altitudes else None,
+            "median_ft": _median_rounded(points, "alt_ft"),
+            "max_ft": int(round(max(altitudes))) if altitudes else None,
+        },
+        "position": {
+            "start": {"lat": start["lat"], "lon": start["lon"]},
+            "end": {"lat": end["lat"], "lon": end["lon"]},
+        },
+    }
+
+
 def _median_rounded(points, key):
     values = []
     for point in points:
@@ -428,6 +461,7 @@ def track_payload(catalog, take_id: int):
             "ground_speed_kt": flight["ground_speed_kt"],
             "altitude_ft": flight["altitude_ft"],
         },
+        "rollup": path_rollup(points),
     }
 
 
@@ -450,6 +484,7 @@ def overview_tracks(catalog, ids) -> dict:
                 "heading_deg": flight["heading_deg"],
                 "ground_speed_kt": flight["ground_speed_kt"],
                 "altitude_ft": flight["altitude_ft"],
+                "rollup": payload["rollup"],
             }
         )
     return {"tracks": tracks}

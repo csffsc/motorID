@@ -69,9 +69,13 @@
   }
   #open-filter[data-active="true"] { background: #1c1915; color: #fffdf8; }
   #takes { list-style: none; margin: 0; padding: 0; overflow: auto; }
+  #takes li.take-row { display: flex; align-items: stretch; }
+  #takes .plot-path { flex: none; margin: 0 0 0 10px; }
   #takes .empty { padding: 12px; color: var(--muted); }
   #takes button {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
+    width: auto;
     text-align: left;
     border: 0;
     border-bottom: 1px solid var(--line);
@@ -105,7 +109,32 @@
     border-radius: 999px;
     color: var(--muted);
   }
-  #stage { display: grid; grid-template-rows: auto 1fr auto; min-width: 0; min-height: 0; }
+  #stage { display: grid; grid-template-rows: auto auto 1fr auto; min-width: 0; min-height: 0; }
+  #path-band {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    background: var(--panel);
+    border-bottom: 3px solid var(--line);
+  }
+  #path-band[hidden] { display: none; }
+  .path-division {
+    min-width: 0;
+    padding: 8px 14px 10px;
+    border-left: 1px solid var(--line);
+  }
+  .path-division:first-child { border-left: 0; }
+  .path-label {
+    display: block;
+    color: var(--muted);
+    font-size: 13px;
+    letter-spacing: 0.04em;
+  }
+  .path-numbers {
+    display: block;
+    font-size: 28px;
+    font-weight: 650;
+    line-height: 1.15;
+  }
   #toolbar {
     display: flex;
     flex-wrap: wrap;
@@ -233,6 +262,20 @@
         <label><input type="checkbox" id="high-airways"> Jet and Q</label>
       </fieldset>
       <label><input type="checkbox" id="show-filtered-lines"> Filtered flights</label>
+    </div>
+    <div id="path-band" hidden>
+      <div class="path-division">
+        <span class="path-label">Time</span>
+        <span class="path-numbers" id="path-time"></span>
+      </div>
+      <div class="path-division">
+        <span class="path-label">Elevation</span>
+        <span class="path-numbers" id="path-elevation"></span>
+      </div>
+      <div class="path-division">
+        <span class="path-label">Position</span>
+        <span class="path-numbers" id="path-position"></span>
+      </div>
     </div>
     <canvas id="map"></canvas>
     <p id="credit"></p>
@@ -381,6 +424,9 @@ state.showFilteredLines = false;
 state.takeSort = "newest";
 state.overviewTracks = [];
 state.overviewGeneration = 0;
+state.checkedIds = [];
+state.checkedTracks = [];
+state.checkedGeneration = 0;
 
 const canvas = document.getElementById("map");
 const tip = document.getElementById("tip");
@@ -680,6 +726,33 @@ async function loadOverviewTracks() {
   draw();
 }
 
+async function loadCheckedTracks() {
+  const generation = ++state.checkedGeneration;
+  const ids = state.checkedIds.slice();
+  if (!ids.length) {
+    state.checkedTracks = [];
+    draw();
+    return;
+  }
+  const collected = [];
+  for (let start = 0; start < ids.length; start += 100) {
+    const chunk = ids.slice(start, start + 100).join(",");
+    const payload = await getJson("/tracks?ids=" + chunk);
+    if (generation !== state.checkedGeneration) return;
+    collected.push(...(payload.tracks || []));
+  }
+  if (generation !== state.checkedGeneration) return;
+  state.checkedTracks = collected;
+  draw();
+}
+
+function setChecked(id, on) {
+  const ids = state.checkedIds.filter((item) => item !== id);
+  if (on) ids.push(id);
+  state.checkedIds = ids;
+  loadCheckedTracks();
+}
+
 function onFilterInput() {
   applyFilterDraft();
   renderTakes();
@@ -710,6 +783,14 @@ function renderTakes() {
       previousGroup = label;
     }
     const item = document.createElement("li");
+    item.className = "take-row";
+    const plot = document.createElement("input");
+    plot.type = "checkbox";
+    plot.className = "plot-path";
+    plot.checked = state.checkedIds.indexOf(row.id) !== -1;
+    plot.setAttribute("aria-label", "Plot " + row.icao24);
+    plot.addEventListener("click", (event) => event.stopPropagation());
+    plot.addEventListener("change", () => setChecked(row.id, plot.checked));
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.id = String(row.id);
@@ -734,7 +815,7 @@ function renderTakes() {
       + (row.verdict ? " · " + row.verdict : "");
     button.append(heading, meta);
     button.addEventListener("click", () => selectTake(row.id));
-    item.append(button);
+    item.append(plot, button);
     list.append(item);
   }
 }
@@ -779,6 +860,7 @@ function renderDetail() {
     player.removeAttribute("src");
     download.hidden = true;
     download.removeAttribute("href");
+    renderPathBand();
     return;
   }
   card.style.borderLeftColor = flightColor(detail.id);
@@ -827,6 +909,36 @@ function renderDetail() {
   for (const button of document.querySelectorAll(".verdict")) {
     button.setAttribute("aria-pressed", button.dataset.verdict === detail.verdict ? "true" : "false");
   }
+  renderPathBand();
+}
+
+function formatLatLon(point) {
+  if (!point || point.lat == null || point.lon == null) return "";
+  return Number(point.lat).toFixed(4) + ", " + Number(point.lon).toFixed(4);
+}
+
+function renderPathBand() {
+  const band = document.getElementById("path-band");
+  const rollup = state.track && state.track.rollup;
+  const detail = state.detail;
+  if (!detail || !rollup) {
+    band.hidden = true;
+    band.style.borderBottomColor = "";
+    return;
+  }
+  band.hidden = false;
+  band.style.borderBottomColor = flightColor(detail.id);
+  const time = rollup.time || {};
+  const elevation = rollup.elevation || {};
+  const position = rollup.position || {};
+  const started = formatTakeTime(time.start);
+  const ended = formatTakeTime(time.end);
+  document.getElementById("path-time").textContent = [started, ended].filter(Boolean).join(" – ");
+  const heights = [elevation.min_ft, elevation.median_ft, elevation.max_ft].filter((value) => value != null);
+  document.getElementById("path-elevation").textContent = heights.length ? heights.join(" · ") + " ft" : "";
+  const start = formatLatLon(position.start);
+  const end = formatLatLon(position.end);
+  document.getElementById("path-position").textContent = [start, end].filter(Boolean).join(" → ");
 }
 
 async function loadTakes() {
@@ -891,6 +1003,11 @@ function trackBox() {
       for (const line of row.lines || []) {
         for (const point of line) points.push(point);
       }
+    }
+  }
+  for (const row of state.checkedTracks) {
+    for (const line of row.lines || []) {
+      for (const point of line) points.push(point);
     }
   }
   if (state.track) {
@@ -1052,7 +1169,7 @@ function paint() {
   const box = trackBox();
   const credit = document.getElementById("credit");
   const status = document.getElementById("status");
-  if (!box || !state.track) {
+  if (!box) {
     credit.textContent = "";
     return;
   }
@@ -1079,6 +1196,7 @@ function paint() {
   if (state.showSnapshot) drawSnapshot(ctx, project);
   if (state.showFilteredLines) drawFilteredLines(ctx, project);
   else if (state.showTrack) drawTrack(ctx, project);
+  drawCheckedLines(ctx, project);
 }
 
 function makeProjector(box, width, height) {
@@ -1174,6 +1292,15 @@ function strokePath(ctx, project, points, indexes, color, width) {
   ctx.strokeStyle = color;
   ctx.lineWidth = width;
   ctx.stroke();
+}
+
+function drawCheckedLines(ctx, project) {
+  for (const row of state.checkedTracks) {
+    if (row.take_id !== state.selected) strokeFlightLine(ctx, project, row, false);
+  }
+  for (const row of state.checkedTracks) {
+    if (row.take_id === state.selected) strokeFlightLine(ctx, project, row, true);
+  }
 }
 
 function drawFilteredLines(ctx, project) {

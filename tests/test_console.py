@@ -13,7 +13,7 @@ import urllib.request
 import wave
 
 from catalog import Catalog
-from console_tracks import backfill_closest_metrics, flight_line
+from console_tracks import backfill_closest_metrics, flight_line, path_rollup
 from geofence import FENCE_CENTER_LAT, FENCE_CENTER_LON
 from review_api import make_server
 
@@ -415,6 +415,7 @@ class ConsoleTests(unittest.TestCase):
             payload.get("flight", {}).get("lines"),
             flight_line(payload["points"])["lines"],
         )
+        self.assertEqual(payload["rollup"], path_rollup(payload["points"]))
         self.assertNotIn("no-position", json.dumps(payload["points"]))
         self.assertEqual(_raw_bytes(self.catalog, take_id), before)
         status, _, _ = self.request("GET", "/takes/999/track")
@@ -855,6 +856,49 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("flightColor(track.take_id)", text)
         self.assertIn("state.takeSort", text)
         self.assertIn('if (state.showFilteredLines) loadOverviewTracks();', text)
+
+    def test_path_band_and_checked_flight_lines(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertIn('id="path-band"', text)
+        self.assertIn("grid-template-columns: 1fr 1fr 1fr", text)
+        self.assertIn("font-size: 28px", text)
+        self.assertIn("font-size: 13px", text)
+        for label in ("Time", "Elevation", "Position"):
+            self.assertIn(f'class="path-label">{label}<', text)
+        band = text[
+            text.index("function renderPathBand()"):
+            text.index("async function loadTakes()")
+        ]
+        self.assertIn("band.hidden = true", band)
+        self.assertIn("flightColor(detail.id)", band)
+        self.assertIn("formatTakeTime(time.start)", band)
+        self.assertIn("elevation.min_ft", band)
+        self.assertIn("elevation.median_ft", band)
+        self.assertIn("elevation.max_ft", band)
+        self.assertIn("formatLatLon(position.start)", band)
+        self.assertIn("toFixed(4)", text)
+        self.assertIn('className = "take-row"', text)
+        self.assertIn('className = "plot-path"', text)
+        self.assertIn("function setChecked(", text)
+        self.assertIn("function loadCheckedTracks(", text)
+        self.assertIn('"/tracks?ids="', text[text.index("function loadCheckedTracks("):text.index("function setChecked(")])
+        paint = text[
+            text.index("function paint()"):
+            text.index("function makeProjector(")
+        ]
+        self.assertLess(paint.index("drawFilteredLines(ctx, project)"), paint.index("drawCheckedLines(ctx, project)"))
+        drawing = text[
+            text.index("function drawCheckedLines("):
+            text.index("function drawFilteredLines(")
+        ]
+        self.assertLess(
+            drawing.index("row.take_id !== state.selected"),
+            drawing.index("row.take_id === state.selected"),
+        )
+        self.assertIn("strokeFlightLine(ctx, project, row, false)", drawing)
+        self.assertIn("strokeFlightLine(ctx, project, row, true)", drawing)
 
 
 if __name__ == "__main__":
