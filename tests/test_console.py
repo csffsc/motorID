@@ -534,6 +534,58 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("0xff", text)
         self.assertIn("0xd8", text)
 
+    def test_page_restores_complete_filters_with_closest_bounds(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        for fragment in (
+            'id="filter-dialog"',
+            "Filter recordings",
+            'id="filter-q"',
+            'id="filter-from"',
+            'name="filter-verdict"',
+            'id="filter-manufacturer"',
+            'name="filter-audio"',
+            'id="filter-duration-min"',
+            'name="filter-snapshot"',
+            'name="filter-lookup"',
+            'id="filter-distance-min"',
+            'id="filter-distance-max"',
+            'id="filter-elevation-min"',
+            'id="filter-elevation-max"',
+            "function readFilter",
+            "function matchesFilter",
+            "function visibleTakes",
+            "function localDateKey",
+            "function matchesRange",
+            "function validateRange",
+            "function validateMetricRanges",
+            "localDateKey(row.started_at)",
+            "row.closest_distance_km",
+            "row.closest_altitude_ft",
+            "Number.isFinite(value)",
+            "checkValidity()",
+            "Fix invalid range",
+            'getJson("/takes?limit=1000")',
+            "payload.time_zone || DEFAULT_TIME_ZONE",
+            "payload.total == null",
+            'id="filter-clear"',
+            "filter-form",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, text)
+        for preserved in (
+            "detail.engine_model",
+            "detail.stcs",
+            "formatTakeTime",
+            "VFR_Sectional",
+            "IFR_AreaLow",
+            'id="layer-box"',
+            'id="airway-box"',
+        ):
+            with self.subTest(preserved=preserved):
+                self.assertIn(preserved, text)
+
     def test_page_formats_configured_take_times(self):
         status, body, _ = self.request("GET", "/")
         self.assertEqual(status, 200)
