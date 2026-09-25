@@ -72,19 +72,32 @@ def resolve_wav(catalog_dir: str, wav_path) -> str:
     return candidate
 
 
+def _flag(value):
+    if value is None:
+        return None
+    return bool(value)
+
+
 def _summary(row: dict) -> dict:
     return {
         "id": row["id"],
         "started_at": row["started_at"],
         "icao24": row["icao24"],
         "wav_path": row["wav_path"],
+        "audio_duration_s": row["audio_duration_s"],
         "audio_mean": row["audio_mean"],
         "audio_range": row["audio_range"],
         "manufacturer": row["manufacturer"],
         "model": row["model"],
         "submodel": row["submodel"],
         "icao_type": row["icao_type"],
+        "callsign": row["callsign"],
         "reg": row["reg"],
+        "lookup_hit": _flag(row["lookup_hit"]),
+        "has_snapshot": bool(row["has_snapshot"]),
+        "note": row["note"],
+        "closest_distance_km": row["closest_distance_km"],
+        "closest_altitude_ft": row["closest_altitude_ft"],
         "serial_number": row["serial_number"],
         "n_engines": row["n_engines"],
         "tc_data_sheet": row["tc_data_sheet"],
@@ -100,11 +113,6 @@ def _summary(row: dict) -> dict:
 
 def _detail(row: dict, stcs=None) -> dict:
     body = _summary(row)
-    body["callsign"] = row["callsign"]
-    body["reg"] = row["reg"]
-    body["lookup_hit"] = bool(row["lookup_hit"])
-    body["has_snapshot"] = bool(row["has_snapshot"])
-    body["note"] = row["note"]
     body["reviewed_at"] = row["reviewed_at"]
     body["enthusiast_type"] = row.get("enthusiast_type")
     body["stcs"] = [] if stcs is None else stcs
@@ -206,6 +214,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             200,
             {
                 "takes": [_summary(row) for row in rows],
+                "total": self.catalog.take_count(),
                 "time_zone": self.time_zone,
             },
         )

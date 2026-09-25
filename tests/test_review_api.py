@@ -11,6 +11,7 @@ import urllib.request
 
 from catalog import Catalog
 from review_api import DEFAULT_TIME_ZONE, make_server, resolve_time_zone
+from take_metrics import ClosestMetrics
 
 
 def _derived_row():
@@ -126,10 +127,15 @@ class ReviewApiTests(unittest.TestCase):
             {"hex": "ac90a8", "t": "B738", "r": "N12345", "extra_note": "keep-me"},
             "t",
         )
+        self.catalog.record_closest_metrics(
+            take_id,
+            ClosestMetrics(distance_km=0.42, altitude_ft=1350.0),
+        )
 
         status, body, _ = self.request("GET", "/takes?limit=50")
         self.assertEqual(status, 200)
         payload = json.loads(body)
+        self.assertEqual(payload["total"], 2)
         self.assertEqual(payload["time_zone"], "America/New_York")
         self.assertEqual(
             payload["takes"][0]["started_at"],
@@ -137,6 +143,7 @@ class ReviewApiTests(unittest.TestCase):
         )
         listed = payload["takes"]
         self.assertEqual([row["id"] for row in listed], [take_id, older])
+        self.assertIsNone(listed[1]["lookup_hit"])
         row = listed[0]
         self.assertEqual(row["started_at"], "2026-09-22T04:00:00+00:00")
         self.assertEqual(row["icao24"], "ac90a8")
@@ -147,11 +154,20 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(row["model"], "737-800")
         self.assertEqual(row["submodel"], "737-800")
         self.assertEqual(row["icao_type"], "B738")
+        self.assertEqual(row["audio_duration_s"], 90)
+        self.assertEqual(row["callsign"], "UAL123")
+        self.assertEqual(row["reg"], "N12345")
+        self.assertIs(row["lookup_hit"], True)
+        self.assertIs(row["has_snapshot"], True)
+        self.assertIsNone(row["note"])
+        self.assertEqual(row["closest_distance_km"], 0.42)
+        self.assertEqual(row["closest_altitude_ft"], 1350.0)
         self.assertIsNone(row["verdict"])
-        self.assertNotIn("callsign", row)
 
         status, body, _ = self.request("GET", "/takes?limit=1")
-        self.assertEqual([item["id"] for item in json.loads(body)["takes"]], [take_id])
+        limited_payload = json.loads(body)
+        self.assertEqual([item["id"] for item in limited_payload["takes"]], [take_id])
+        self.assertEqual(limited_payload["total"], 2)
 
         status, body, _ = self.request("GET", f"/takes/{take_id}")
         self.assertEqual(status, 200)
@@ -359,7 +375,7 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(listed["n_engines"], 2)
         self.assertEqual(listed["tc_data_sheet"], "A28NM")
         self.assertIs(listed["registry_hit"], True)
-        self.assertNotIn("callsign", listed)
+        self.assertEqual(listed["callsign"], "UAL123")
         status, body, _ = self.request("GET", f"/takes/{take_id}")
         self.assertEqual(status, 200)
         detail = json.loads(body)
