@@ -109,6 +109,14 @@ MOTORID_AUDIO_DEVICE=USB .venv/bin/python geofence.py
 
 `.venv/bin/python review_api.py` listens on `127.0.0.1:8765`. Open that address in a browser on the same machine. From a Mac, forward it with `ssh -L 8765:127.0.0.1:8765 sdr@sdrpi` and open `http://127.0.0.1:8765`.
 
+The Filter dialog searches up to the newest 1,000 loaded takes by text,
+local date, verdict, aircraft, audio, snapshot, and type-lookup status.
+Closest-approach filters use kilometers and feet from one paired ADS-B point:
+the valid position nearest the microphone and that same point's elevation.
+Older takes are backfilled from archived SBS rows the first time they are
+listed. Takes without a valid position/elevation remain visible until a
+distance or elevation bound is active.
+
 Take times display in `America/New_York` by default, including automatic
 EST/EDT changes. SQLite and API timestamps remain UTC. Set another IANA
 timezone when starting the review API:
