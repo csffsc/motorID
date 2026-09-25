@@ -13,6 +13,8 @@ import urllib.request
 import wave
 
 from catalog import Catalog
+from console_tracks import backfill_closest_metrics
+from geofence import FENCE_CENTER_LAT, FENCE_CENTER_LON
 from review_api import make_server
 
 
@@ -183,6 +185,185 @@ class ConsoleTests(unittest.TestCase):
             ],
         )
         return take_id
+
+    def test_backfills_legacy_closest_metrics_once(self):
+        valid_id = self.catalog.open_take("ac90a8", "valid", 4.0, 10000)
+        malformed_id = self.catalog.open_take("a12f75", "malformed", 4.0, 10000)
+        ready_id = self.catalog.open_take("a12ae4", "ready", 4.0, 10000)
+        self.catalog.insert_sbs_lines(
+            valid_id,
+            [
+                {
+                    "recv_at": "valid-1",
+                    "raw": "valid-farther-lower",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": str(FENCE_CENTER_LAT + 0.01),
+                        "lon": str(FENCE_CENTER_LON),
+                        "altitude": "400",
+                    },
+                },
+                {
+                    "recv_at": "valid-2",
+                    "raw": "valid-closest",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": str(FENCE_CENTER_LAT),
+                        "lon": str(FENCE_CENTER_LON),
+                        "altitude": "2800",
+                    },
+                },
+            ],
+        )
+        self.catalog.insert_sbs_lines(
+            malformed_id,
+            [
+                {
+                    "recv_at": "malformed-1",
+                    "raw": "blank-altitude",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": str(FENCE_CENTER_LAT),
+                        "lon": str(FENCE_CENTER_LON),
+                        "altitude": None,
+                    },
+                },
+                {
+                    "recv_at": "malformed-2",
+                    "raw": "malformed-position",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": "not-a-latitude",
+                        "lon": str(FENCE_CENTER_LON),
+                        "altitude": "100",
+                    },
+                },
+            ],
+        )
+        self.catalog.insert_sbs_lines(
+            ready_id,
+            [
+                {
+                    "recv_at": "ready-1",
+                    "raw": "ready-valid-position",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": str(FENCE_CENTER_LAT),
+                        "lon": str(FENCE_CENTER_LON),
+                        "altitude": "5000",
+                    },
+                },
+            ],
+        )
+        self.catalog.mark_closest_metrics_ready(ready_id)
+        raw_before = {
+            take_id: _raw_bytes(self.catalog, take_id)
+            for take_id in (valid_id, malformed_id, ready_id)
+        }
+
+        changed = backfill_closest_metrics(
+            self.catalog,
+            self.catalog.list_review_rows(50),
+        )
+
+        self.assertEqual(changed, 2)
+        valid = self.catalog.take(valid_id)
+        self.assertAlmostEqual(valid["closest_distance_km"], 0.0)
+        self.assertEqual(valid["closest_altitude_ft"], 2800)
+        self.assertEqual(valid["closest_metrics_ready"], 1)
+        malformed = self.catalog.take(malformed_id)
+        self.assertIsNone(malformed["closest_distance_km"])
+        self.assertIsNone(malformed["closest_altitude_ft"])
+        self.assertEqual(malformed["closest_metrics_ready"], 1)
+        ready = self.catalog.take(ready_id)
+        self.assertIsNone(ready["closest_distance_km"])
+        self.assertIsNone(ready["closest_altitude_ft"])
+        self.assertEqual(ready["closest_metrics_ready"], 1)
+        for take_id, before in raw_before.items():
+            self.assertEqual(_raw_bytes(self.catalog, take_id), before)
+        self.assertEqual(
+            backfill_closest_metrics(
+                self.catalog,
+                self.catalog.list_review_rows(50),
+            ),
+            0,
+        )
+
+    def test_backfill_logs_one_take_failure_and_continues(self):
+        valid_id = self.catalog.open_take("a12f75", "valid", 4.0, 10000)
+        failed_id = self.catalog.open_take("ac90a8", "failed", 4.0, 10000)
+        self.catalog.insert_sbs_lines(
+            valid_id,
+            [
+                {
+                    "recv_at": "valid",
+                    "raw": "valid",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": str(FENCE_CENTER_LAT),
+                        "lon": str(FENCE_CENTER_LON),
+                        "altitude": "3000",
+                    },
+                },
+            ],
+        )
+        rows = self.catalog.list_review_rows(50)
+        raw_before = _raw_bytes(self.catalog, valid_id)
+        original_sbs_lines = self.catalog.sbs_lines
+
+        def isolated_failure(take_id):
+            if take_id == failed_id:
+                raise RuntimeError("broken archived row")
+            return original_sbs_lines(take_id)
+
+        self.catalog.sbs_lines = isolated_failure
+        with self.assertLogs("console_tracks", level="ERROR") as captured:
+            changed = backfill_closest_metrics(self.catalog, rows)
+
+        self.assertEqual(changed, 1)
+        self.assertIn(str(failed_id), "\n".join(captured.output))
+        self.assertEqual(self.catalog.take(failed_id)["closest_metrics_ready"], 0)
+        self.assertEqual(self.catalog.take(valid_id)["closest_metrics_ready"], 1)
+        self.assertEqual(_raw_bytes(self.catalog, valid_id), raw_before)
+
+    def test_takes_route_backfills_metrics_without_exposing_them(self):
+        take_id = self.catalog.open_take("ac90a8", "legacy", 4.0, 10000)
+        self.catalog.insert_sbs_lines(
+            take_id,
+            [
+                {
+                    "recv_at": "legacy",
+                    "raw": "legacy-valid-position",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": str(FENCE_CENTER_LAT),
+                        "lon": str(FENCE_CENTER_LON),
+                        "altitude": "3500",
+                    },
+                },
+            ],
+        )
+        raw_before = _raw_bytes(self.catalog, take_id)
+
+        status, body, _ = self.request("GET", "/takes")
+
+        self.assertEqual(status, 200)
+        stored = self.catalog.take(take_id)
+        self.assertEqual(stored["closest_metrics_ready"], 1)
+        self.assertAlmostEqual(stored["closest_distance_km"], 0.0)
+        self.assertEqual(stored["closest_altitude_ft"], 3500)
+        summary = json.loads(body)["takes"][0]
+        self.assertNotIn("closest_distance_km", summary)
+        self.assertNotIn("closest_altitude_ft", summary)
+        self.assertNotIn("closest_metrics_ready", summary)
+        self.assertEqual(_raw_bytes(self.catalog, take_id), raw_before)
 
     def test_track_orders_points_and_splits_a_90_second_gap(self):
         take_id = self._open_position_take()

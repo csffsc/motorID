@@ -1,11 +1,12 @@
-"""Read-only track, playback, and join-layer helpers for the review console.
+"""Track, playback, join-layer, and metric-backfill helpers for the console.
 
-Nothing here writes sbs_lines or derived. Join databases are opened read-only.
+Backfill only updates take metrics. SBS, derived, and join data stay read-only.
 """
 
 from __future__ import annotations
 
 import io
+import logging
 import math
 import os
 import re
@@ -15,11 +16,44 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from geofence import FENCE_CENTER_LAT, FENCE_CENTER_LON
+from take_metrics import closest_metrics
 
 GAP_SECONDS = 60
+LOGGER = logging.getLogger(__name__)
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _TOOLTIP = ("label", "alt", "note")
 _ORDER = ("recv_at", "seq", "id")
+
+
+def backfill_closest_metrics(
+    catalog,
+    rows,
+    center_lat=FENCE_CENTER_LAT,
+    center_lon=FENCE_CENTER_LON,
+) -> int:
+    changed = 0
+    for row in rows:
+        if bool(row.get("closest_metrics_ready")):
+            continue
+        take_id = int(row["id"])
+        try:
+            metrics = closest_metrics(
+                catalog.sbs_lines(take_id),
+                center_lat,
+                center_lon,
+            )
+            if metrics is None:
+                catalog.mark_closest_metrics_ready(take_id)
+            else:
+                catalog.record_closest_metrics(take_id, metrics)
+        except Exception:
+            LOGGER.exception(
+                "closest-metric backfill failed for take %s",
+                take_id,
+            )
+            continue
+        changed += 1
+    return changed
 
 
 def _float(value):

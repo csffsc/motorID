@@ -16,7 +16,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from catalog import Catalog, resolve_db_path
-from console_tracks import layer_list, track_payload, transcode_wav_to_pcm16
+from console_tracks import (
+    backfill_closest_metrics,
+    layer_list,
+    track_payload,
+    transcode_wav_to_pcm16,
+)
 from nasr_airways import airways_in_box, nasr_directory
 
 LOOPBACK = "127.0.0.1"
@@ -194,6 +199,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "limit must be a positive integer"})
             return
         rows = self.catalog.list_review_rows(limit)
+        changed = backfill_closest_metrics(self.catalog, rows)
+        if changed:
+            rows = self.catalog.list_review_rows(limit)
         self._json(
             200,
             {

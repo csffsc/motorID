@@ -65,6 +65,48 @@ class GateTests(SessionCase):
         self.assertEqual(geofence.FENCE_RADIUS_KM, 4.0)
         self.assertEqual(geofence.ALTITUDE_BREACH_FT, 10000)
 
+    def test_live_take_records_closest_point_pair(self):
+        session = self.session()
+        closest_lat = geofence.FENCE_CENTER_LAT + 0.0001
+        closest_lon = geofence.FENCE_CENTER_LON
+        closest_altitude = 8200
+        with patch("sys.stdout", StringIO()):
+            take_id = session.ingest(msg3(alt=9600))
+            session.ingest(
+                msg3(
+                    alt="",
+                    lat=geofence.FENCE_CENTER_LAT,
+                    lon=geofence.FENCE_CENTER_LON,
+                )
+            )
+            session.ingest(
+                msg3(
+                    alt=closest_altitude,
+                    lat=closest_lat,
+                    lon=closest_lon,
+                )
+            )
+            session.ingest(
+                msg3(
+                    alt=400,
+                    lat=geofence.FENCE_CENTER_LAT + 0.001,
+                    lon=geofence.FENCE_CENTER_LON,
+                )
+            )
+
+        row = self.catalog.take(take_id)
+        self.assertAlmostEqual(
+            row["closest_distance_km"],
+            geofence.haversine_distance(
+                geofence.FENCE_CENTER_LAT,
+                geofence.FENCE_CENTER_LON,
+                closest_lat,
+                closest_lon,
+            ),
+        )
+        self.assertEqual(row["closest_altitude_ft"], closest_altitude)
+        self.assertEqual(row["closest_metrics_ready"], 1)
+
     def test_ac90a8_inside_opens_take_edge_and_far_do_not(self):
         session = self.session()
         with patch("sys.stdout", StringIO()):

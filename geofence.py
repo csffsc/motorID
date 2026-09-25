@@ -28,6 +28,7 @@ from pass_tracker import (
     haversine_km,
 )
 from sbs import SbsRing, extract_icao, line_record
+from take_metrics import point_metrics
 from type_designator import load_type_table
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -427,6 +428,14 @@ class CaptureSession:
                 self.catalog.refresh_derived(take_id, self.type_table)
             elif icao24:
                 self.ring.push(icao24, record)
+
+        metrics = point_metrics(
+            record.get("parsed"),
+            FENCE_CENTER_LAT,
+            FENCE_CENTER_LON,
+        )
+        if take_id is not None and metrics is not None:
+            self.catalog.record_closest_metrics(take_id, metrics)
 
         if breach_edge and take_id is not None:
             self._on_breach(icao24, flight, lat, lon, altitude, take_id)
