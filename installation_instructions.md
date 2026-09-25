@@ -130,6 +130,8 @@ error instead of silently showing the wrong time.
 
 The page lists takes, draws each ADS-B position and the path between them, and plays the WAV. The chart toggle is FAA sectional, FAA IFR enroute low, or a plain plot. Chart tiles load in the browser from `tiles.arcgis.com`.
 
+The Filtered flights checkbox draws the current filtered list as fitted lines. Choosing a line opens that take's audio and characteristics. The checkbox starts off. No new setting or migration is required.
+
 `MOTORID_JOIN_DB` adds layers. A table needs `lat`, `lon`, and `take_id` or `icao24`. `recv_at`, `seq`, or `id` makes it a path. `label`, `alt`, and `note` show on hover.
 
 `MOTORID_NASR` is a directory you download from the FAA 28-day NASR subscription. It needs `AWY_BASE.csv`, `AWY_SEG_ALT.csv`, `FIX_BASE.csv`, and `NAV_BASE.csv` in that directory. The console then draws low airways that cross the selected take. Jet and Q routes are a second toggle. The subscription is not part of this repo. A resolved cache, `nasr-airways.sqlite`, is written beside those CSVs.
