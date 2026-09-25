@@ -332,7 +332,7 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(self.catalog.take(valid_id)["closest_metrics_ready"], 1)
         self.assertEqual(_raw_bytes(self.catalog, valid_id), raw_before)
 
-    def test_takes_route_backfills_metrics_without_exposing_them(self):
+    def test_takes_route_backfills_and_exposes_metrics(self):
         take_id = self.catalog.open_take("ac90a8", "legacy", 4.0, 10000)
         self.catalog.insert_sbs_lines(
             take_id,
@@ -360,8 +360,8 @@ class ConsoleTests(unittest.TestCase):
         self.assertAlmostEqual(stored["closest_distance_km"], 0.0)
         self.assertEqual(stored["closest_altitude_ft"], 3500)
         summary = json.loads(body)["takes"][0]
-        self.assertNotIn("closest_distance_km", summary)
-        self.assertNotIn("closest_altitude_ft", summary)
+        self.assertAlmostEqual(summary["closest_distance_km"], 0.0)
+        self.assertEqual(summary["closest_altitude_ft"], 3500)
         self.assertNotIn("closest_metrics_ready", summary)
         self.assertEqual(_raw_bytes(self.catalog, take_id), raw_before)
 
