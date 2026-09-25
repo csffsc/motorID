@@ -35,6 +35,39 @@ class PointMetricsTests(unittest.TestCase):
         self.assertAlmostEqual(metrics.distance_km, 0.0)
         self.assertEqual(metrics.altitude_ft, 1350.0)
 
+    def test_rejects_finite_coordinates_outside_geographic_bounds(self):
+        invalid = (
+            {"lat": "-90.0001", "lon": "0", "altitude": "1000"},
+            {"lat": "90.0001", "lon": "0", "altitude": "1000"},
+            {"lat": "0", "lon": "-180.0001", "altitude": "1000"},
+            {"lat": "0", "lon": "180.0001", "altitude": "1000"},
+        )
+        for parsed in invalid:
+            with self.subTest(parsed=parsed):
+                self.assertIsNone(point_metrics(parsed, CENTER_LAT, CENTER_LON))
+
+    def test_accepts_coordinate_boundaries(self):
+        for lat in (-90, 90):
+            for lon in (-180, 180):
+                with self.subTest(lat=lat, lon=lon):
+                    self.assertIsNotNone(
+                        point_metrics(
+                            {"lat": lat, "lon": lon, "altitude": "1000"},
+                            CENTER_LAT,
+                            CENTER_LON,
+                        )
+                    )
+
+    def test_longitude_wrap_uses_short_arc(self):
+        metrics = point_metrics(
+            {"lat": "0", "lon": "-179.9", "altitude": "1000"},
+            0,
+            179.9,
+        )
+
+        self.assertGreater(metrics.distance_km, 20)
+        self.assertLess(metrics.distance_km, 25)
+
 
 class ClosestMetricsTests(unittest.TestCase):
     def test_closest_point_keeps_its_own_altitude_and_ties_keep_first(self):

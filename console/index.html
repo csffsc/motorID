@@ -562,7 +562,7 @@ function validateMetricRanges() {
   ));
 }
 
-function onFilterInput() {
+function applyFilterDraft() {
   const form = document.getElementById("filter-form");
   if (!validateMetricRanges() || !form.checkValidity()) {
     document.getElementById("filter-count").textContent = "Fix invalid range";
@@ -581,6 +581,10 @@ function onFilterInput() {
   if (status.textContent !== "Loading chart" && status.textContent !== "Chart tile failed") {
     status.textContent = takesStatus();
   }
+}
+
+function onFilterInput() {
+  applyFilterDraft();
   renderTakes();
 }
 
@@ -666,7 +670,12 @@ function renderDetail() {
     stcs.append(line);
   }
   note.textContent = detail.note || "";
-  player.src = "/takes/" + detail.id + "/play";
+  if (detail.wav_path) {
+    player.src = "/takes/" + detail.id + "/play";
+  } else {
+    player.removeAttribute("src");
+    player.load();
+  }
   for (const button of document.querySelectorAll(".verdict")) {
     button.setAttribute("aria-pressed", button.dataset.verdict === detail.verdict ? "true" : "false");
   }

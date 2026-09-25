@@ -19,10 +19,25 @@ from geofence import FENCE_CENTER_LAT, FENCE_CENTER_LON
 from take_metrics import closest_metrics
 
 GAP_SECONDS = 60
+BACKFILL_BATCH_SIZE = 100
 LOGGER = logging.getLogger(__name__)
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _TOOLTIP = ("label", "alt", "note")
 _ORDER = ("recv_at", "seq", "id")
+
+
+def _persist_metric_batch(catalog, entries) -> int:
+    if not entries:
+        return 0
+    try:
+        catalog.write_closest_metrics_batch(entries)
+    except Exception:
+        LOGGER.exception(
+            "closest-metric backfill write failed for takes %s",
+            ", ".join(str(take_id) for take_id, _ in entries),
+        )
+        return 0
+    return len(entries)
 
 
 def backfill_closest_metrics(
@@ -32,6 +47,7 @@ def backfill_closest_metrics(
     center_lon=FENCE_CENTER_LON,
 ) -> int:
     changed = 0
+    pending = []
     for row in rows:
         if bool(row.get("closest_metrics_ready")):
             continue
@@ -42,17 +58,17 @@ def backfill_closest_metrics(
                 center_lat,
                 center_lon,
             )
-            if metrics is None:
-                catalog.mark_closest_metrics_ready(take_id)
-            else:
-                catalog.record_closest_metrics(take_id, metrics)
         except Exception:
             LOGGER.exception(
                 "closest-metric backfill failed for take %s",
                 take_id,
             )
             continue
-        changed += 1
+        pending.append((take_id, metrics))
+        if len(pending) >= BACKFILL_BATCH_SIZE:
+            changed += _persist_metric_batch(catalog, pending)
+            pending.clear()
+    changed += _persist_metric_batch(catalog, pending)
     return changed
 
 

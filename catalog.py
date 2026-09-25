@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS sbs_lines (
     parsed_json TEXT
 );
 
+CREATE INDEX IF NOT EXISTS idx_sbs_lines_take_id_id
+ON sbs_lines(take_id, id);
+
 CREATE TABLE IF NOT EXISTS aircraft_json_snapshots (
     id INTEGER PRIMARY KEY,
     take_id INTEGER NOT NULL REFERENCES takes(id),
@@ -242,16 +245,30 @@ class Catalog:
 
     def migrate(self) -> None:
         with self._lock:
-            self._conn.executescript(SCHEMA)
-            existing = {row[1] for row in self._conn.execute("PRAGMA table_info(takes)")}
-            for name, decl in _TAKES_ADDITIONS:
-                if name not in existing:
-                    self._conn.execute(f"ALTER TABLE takes ADD COLUMN {name} {decl}")
-            existing = {row[1] for row in self._conn.execute("PRAGMA table_info(derived)")}
-            for name, decl in _DERIVED_ADDITIONS:
-                if name not in existing:
-                    self._conn.execute(f"ALTER TABLE derived ADD COLUMN {name} {decl}")
-            self._conn.commit()
+            try:
+                self._conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+                existing = {
+                    row[1]
+                    for row in self._conn.execute("PRAGMA table_info(takes)")
+                }
+                for name, decl in _TAKES_ADDITIONS:
+                    if name not in existing:
+                        self._conn.execute(
+                            f"ALTER TABLE takes ADD COLUMN {name} {decl}"
+                        )
+                existing = {
+                    row[1]
+                    for row in self._conn.execute("PRAGMA table_info(derived)")
+                }
+                for name, decl in _DERIVED_ADDITIONS:
+                    if name not in existing:
+                        self._conn.execute(
+                            f"ALTER TABLE derived ADD COLUMN {name} {decl}"
+                        )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def journal_mode(self) -> str:
         with self._lock:
@@ -288,40 +305,56 @@ class Catalog:
         take_id: int,
         metrics: ClosestMetrics,
     ) -> bool:
-        with self._lock:
-            cursor = self._conn.execute(
-                """
-                UPDATE takes
-                SET closest_distance_km=?,
-                    closest_altitude_ft=?,
-                    closest_metrics_ready=1
-                WHERE id=?
-                  AND (
-                    closest_distance_km IS NULL
-                    OR ? < closest_distance_km
-                  )
-                """,
-                (
-                    metrics.distance_km,
-                    metrics.altitude_ft,
-                    int(take_id),
-                    metrics.distance_km,
-                ),
-            )
-            self._conn.commit()
-            return cursor.rowcount == 1
+        return self.write_closest_metrics_batch([(take_id, metrics)])[0]
 
     def mark_closest_metrics_ready(self, take_id: int) -> None:
+        self.write_closest_metrics_batch([(take_id, None)])
+
+    def write_closest_metrics_batch(
+        self,
+        entries: list[tuple[int, ClosestMetrics | None]],
+    ) -> list[bool]:
+        if not entries:
+            return []
+        changed = []
         with self._lock:
-            self._conn.execute(
-                """
-                UPDATE takes
-                SET closest_metrics_ready=1
-                WHERE id=?
-                """,
-                (int(take_id),),
-            )
-            self._conn.commit()
+            try:
+                for take_id, metrics in entries:
+                    if metrics is None:
+                        cursor = self._conn.execute(
+                            """
+                            UPDATE takes
+                            SET closest_metrics_ready=1
+                            WHERE id=? AND closest_metrics_ready=0
+                            """,
+                            (int(take_id),),
+                        )
+                    else:
+                        cursor = self._conn.execute(
+                            """
+                            UPDATE takes
+                            SET closest_distance_km=?,
+                                closest_altitude_ft=?,
+                                closest_metrics_ready=1
+                            WHERE id=?
+                              AND (
+                                closest_distance_km IS NULL
+                                OR ? < closest_distance_km
+                              )
+                            """,
+                            (
+                                metrics.distance_km,
+                                metrics.altitude_ft,
+                                int(take_id),
+                                metrics.distance_km,
+                            ),
+                        )
+                    changed.append(cursor.rowcount == 1)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return changed
 
     def insert_sbs_lines(self, take_id: int, records) -> None:
         if not records:

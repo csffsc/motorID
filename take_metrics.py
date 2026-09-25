@@ -36,6 +36,8 @@ def point_metrics(
     altitude = _finite(payload.get("altitude"))
     if lat is None or lon is None or altitude is None:
         return None
+    if not -90 <= lat <= 90 or not -180 <= lon <= 180:
+        return None
     return ClosestMetrics(
         haversine_km(center_lat, center_lon, lat, lon),
         altitude,

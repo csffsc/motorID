@@ -1,15 +1,39 @@
 import os
 import sqlite3
 import tempfile
+import threading
 import unittest
+from unittest import mock
 
 from catalog import (
+    SCHEMA,
     Catalog,
     audio_fields_from_stdout,
     resolve_db_path,
     wav_catalog_path,
 )
 from take_metrics import ClosestMetrics
+
+
+class _CoordinatedConnection:
+    def __init__(self, connection, migration_barrier):
+        object.__setattr__(self, "_connection", connection)
+        object.__setattr__(self, "_migration_barrier", migration_barrier)
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._connection, name, value)
+
+    def execute(self, sql, parameters=()):
+        cursor = self._connection.execute(sql, parameters)
+        if sql.strip() == "PRAGMA table_info(takes)":
+            try:
+                self._migration_barrier.wait(timeout=0.25)
+            except threading.BrokenBarrierError:
+                pass
+        return cursor
 
 
 class ResolveDbPathTests(unittest.TestCase):
@@ -114,8 +138,99 @@ class CatalogSchemaTests(unittest.TestCase):
         finally:
             migrated.close()
 
+    def test_concurrent_migrations_serialize_and_preserve_existing_data(self):
+        old_path = os.path.join(self._dir.name, "concurrent.sqlite")
+        legacy_schema = (
+            SCHEMA.replace("    closest_distance_km REAL,\n", "")
+            .replace("    closest_altitude_ft REAL,\n", "")
+            .replace(
+                "    closest_metrics_ready INTEGER NOT NULL DEFAULT 0\n",
+                "    audio_range REAL\n",
+            )
+            .replace("    audio_range REAL,\n", "", 1)
+        )
+        conn = sqlite3.connect(old_path)
+        conn.executescript(legacy_schema)
+        conn.execute(
+            """
+            INSERT INTO takes (
+                id, started_at, icao24, wav_path,
+                fence_radius_km, altitude_breach_ft
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (7, "2026-09-22T04:00:00+00:00", "ac90a8", "keep.wav", 4.0, 10000),
+        )
+        conn.commit()
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.close()
+
+        migration_barrier = threading.Barrier(2)
+        original_connect = sqlite3.connect
+        catalogs = []
+        errors = []
+
+        def coordinated_connect(*args, **kwargs):
+            kwargs["timeout"] = 1.0
+            return _CoordinatedConnection(
+                original_connect(*args, **kwargs),
+                migration_barrier,
+            )
+
+        def open_catalog():
+            try:
+                catalogs.append(Catalog(old_path))
+            except Exception as exc:
+                errors.append(exc)
+
+        with mock.patch("catalog.sqlite3.connect", side_effect=coordinated_connect):
+            threads = [threading.Thread(target=open_catalog) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=3)
+
+        try:
+            self.assertTrue(all(not thread.is_alive() for thread in threads))
+            self.assertEqual(errors, [])
+            self.assertEqual(len(catalogs), 2)
+            for catalog in catalogs:
+                row = catalog.take(7)
+                self.assertEqual(row["wav_path"], "keep.wav")
+                self.assertIsNone(row["closest_distance_km"])
+                self.assertIsNone(row["closest_altitude_ft"])
+                self.assertEqual(row["closest_metrics_ready"], 0)
+        finally:
+            for catalog in catalogs:
+                catalog.close()
+
     def test_journal_mode_is_wal(self):
         self.assertEqual(self.catalog.journal_mode(), "wal")
+
+    def test_sbs_lines_query_uses_take_id_id_index(self):
+        conn = sqlite3.connect(self.path)
+        try:
+            indexes = {
+                row[1]
+                for row in conn.execute("PRAGMA index_list(sbs_lines)").fetchall()
+            }
+            plan = conn.execute(
+                """
+                EXPLAIN QUERY PLAN
+                SELECT * FROM sbs_lines WHERE take_id=? ORDER BY id
+                """,
+                (1,),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        self.assertIn("idx_sbs_lines_take_id_id", indexes)
+        self.assertTrue(
+            any(
+                "USING INDEX idx_sbs_lines_take_id_id" in row[3]
+                for row in plan
+            ),
+            plan,
+        )
 
     def test_no_blob_columns(self):
         for table in self.catalog.table_names():

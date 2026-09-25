@@ -332,6 +332,34 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(self.catalog.take(valid_id)["closest_metrics_ready"], 1)
         self.assertEqual(_raw_bytes(self.catalog, valid_id), raw_before)
 
+    def test_backfill_persists_ready_results_in_batched_commits(self):
+        take_ids = [
+            self.catalog.open_take(f"{index:06x}", f"legacy-{index}", 4.0, 10000)
+            for index in range(205)
+        ]
+        statements = []
+        self.catalog._conn.set_trace_callback(statements.append)
+        try:
+            changed = backfill_closest_metrics(
+                self.catalog,
+                self.catalog.list_review_rows(1000),
+            )
+        finally:
+            self.catalog._conn.set_trace_callback(None)
+
+        commits = [
+            statement
+            for statement in statements
+            if statement.strip().upper() == "COMMIT"
+        ]
+        self.assertEqual(changed, 205)
+        self.assertEqual(len(commits), 3)
+        for take_id in take_ids:
+            row = self.catalog.take(take_id)
+            self.assertIsNone(row["closest_distance_km"])
+            self.assertIsNone(row["closest_altitude_ft"])
+            self.assertEqual(row["closest_metrics_ready"], 1)
+
     def test_takes_route_backfills_and_exposes_metrics(self):
         take_id = self.catalog.open_take("ac90a8", "legacy", 4.0, 10000)
         self.catalog.insert_sbs_lines(
@@ -598,25 +626,82 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("state.appliedFilter", visible)
         self.assertNotIn("readFilter()", visible)
 
-        handler = text[
+        self.assertIn("function applyFilterDraft()", text)
+        apply_draft = text[
+            text.index("function applyFilterDraft()"):
+            text.index("function onFilterInput()")
+        ]
+        invalid = apply_draft.index(
+            "if (!validateMetricRanges() || !form.checkValidity())"
+        )
+        early_return = apply_draft.index("return;", invalid)
+        apply_filter = apply_draft.index("state.appliedFilter = filter;")
+        self.assertLess(invalid, early_return)
+        self.assertLess(early_return, apply_filter)
+        self.assertNotIn("renderTakes();", apply_draft)
+
+        refresh = text[
             text.index("function onFilterInput()"):
             text.index("function renderTakes()")
         ]
-        invalid = handler.index(
-            "if (!validateMetricRanges() || !form.checkValidity())"
+        self.assertLess(
+            refresh.index("applyFilterDraft();"),
+            refresh.index("renderTakes();"),
         )
-        early_return = handler.index("return;", invalid)
-        apply_filter = handler.index("state.appliedFilter = filter;")
-        render = handler.index("renderTakes();")
-        self.assertLess(invalid, early_return)
-        self.assertLess(early_return, apply_filter)
-        self.assertLess(apply_filter, render)
 
         clear = text[
             text.index('document.getElementById("filter-clear")'):
             text.index("loadTakes().then")
         ]
         self.assertLess(clear.index(".reset()"), clear.index("onFilterInput()"))
+
+    def test_invalid_filter_draft_does_not_block_refreshed_verdict_render(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+
+        self.assertIn("function applyFilterDraft()", text)
+        apply_draft = text[
+            text.index("function applyFilterDraft()"):
+            text.index("function onFilterInput()")
+        ]
+        invalid = apply_draft.index(
+            "if (!validateMetricRanges() || !form.checkValidity())"
+        )
+        early_return = apply_draft.index("return;", invalid)
+        apply_filter = apply_draft.index("state.appliedFilter = filter;")
+        self.assertLess(early_return, apply_filter)
+
+        refresh = text[
+            text.index("function onFilterInput()"):
+            text.index("function renderTakes()")
+        ]
+        self.assertLess(
+            refresh.index("applyFilterDraft();"),
+            refresh.index("renderTakes();"),
+        )
+
+        verdict_handler = text[
+            text.index('document.querySelectorAll(".verdict")'):
+            text.index('canvas.addEventListener("pointerdown"')
+        ]
+        self.assertIn("await loadTakes();", verdict_handler)
+
+    def test_missing_wav_does_not_assign_playback_url(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        render = text[
+            text.index("function renderDetail()"):
+            text.index("async function loadTakes()")
+        ]
+
+        self.assertIn("if (detail.wav_path)", render)
+        condition = render.index("if (detail.wav_path)")
+        assignment = render.index('player.src = "/takes/" + detail.id + "/play";')
+        removal = render.index('player.removeAttribute("src");', assignment)
+        self.assertLess(condition, assignment)
+        self.assertLess(assignment, removal)
 
     def test_page_formats_configured_take_times(self):
         status, body, _ = self.request("GET", "/")
