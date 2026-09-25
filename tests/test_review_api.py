@@ -80,7 +80,7 @@ class ReviewApiTests(unittest.TestCase):
                 time.sleep(0.01)
         self.fail(f"review API did not listen on {host}:{port}")
 
-    def request(self, method, path, payload=None):
+    def exchange(self, method, path, payload=None):
         data = None
         headers = {}
         if payload is not None:
@@ -89,9 +89,13 @@ class ReviewApiTests(unittest.TestCase):
         req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req) as resp:
-                return resp.status, resp.read(), resp.headers.get_content_type()
+                return resp.status, resp.read(), resp.headers
         except urllib.error.HTTPError as exc:
-            return exc.code, exc.read(), exc.headers.get_content_type()
+            return exc.code, exc.read(), exc.headers
+
+    def request(self, method, path, payload=None):
+        status, body, headers = self.exchange(method, path, payload)
+        return status, body, headers.get_content_type()
 
     def test_binds_loopback_only(self):
         self.assertEqual(self.httpd.server_address[0], "127.0.0.1")
@@ -240,6 +244,39 @@ class ReviewApiTests(unittest.TestCase):
         status, body, _ = self.request("GET", f"/takes/{take_id}/audio")
         self.assertEqual(status, 404)
         self.assertNotIn(b"recording_ac90a8.wav", body)
+
+    def test_audio_download_attaches_original_wav_basename(self):
+        name = "recording_ac90a8.wav"
+        original = b"RIFF" + b"\x00" * 4 + b"WAVE-original"
+        with open(os.path.join(self._dir.name, name), "wb") as handle:
+            handle.write(original)
+        take_id = self.catalog.open_take("ac90a8", "t", 4.0, 10000)
+        self.catalog.patch_audio(take_id, name, 32000, 90, "USB", 0.5, 0.25)
+
+        status, body, headers = self.exchange("GET", f"/takes/{take_id}/audio")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get_content_type(), "audio/wav")
+        self.assertEqual(body, original)
+        self.assertEqual(
+            headers.get("Content-Disposition"),
+            'attachment; filename="recording_ac90a8.wav"',
+        )
+
+    def test_audio_download_strips_header_breaking_characters(self):
+        name = 'clip"\r\nX-Injected: yes.wav'
+        with open(os.path.join(self._dir.name, name), "wb") as handle:
+            handle.write(b"RIFF-hostile")
+        take_id = self.catalog.open_take("ac90a8", "t", 4.0, 10000)
+        self.catalog.patch_audio(take_id, name, 32000, 90, "USB", 0.5, 0.25)
+
+        status, body, headers = self.exchange("GET", f"/takes/{take_id}/audio")
+        disposition = headers.get("Content-Disposition")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"RIFF-hostile")
+        self.assertEqual(disposition, 'attachment; filename="clipX-Injected: yes.wav"')
+        self.assertNotIn("\r", disposition)
+        self.assertNotIn("\n", disposition)
+        self.assertIsNone(headers.get("X-Injected"))
 
     def test_verdict_replaces_and_leaves_raw_lines(self):
         take_id = self.catalog.open_take("ac90a8", "t", 4.0, 10000)

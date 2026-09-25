@@ -72,6 +72,17 @@ def resolve_wav(catalog_dir: str, wav_path) -> str:
     return candidate
 
 
+def _attachment_disposition(path: str) -> str:
+    """Build a single-line attachment header from a resolved WAV path."""
+    name = os.path.basename(path)
+    cleaned = "".join(
+        ch for ch in name if ch.isprintable() and ch not in '"\\'
+    ).strip()
+    if not cleaned or cleaned in {".", ".."}:
+        cleaned = "audio.wav"
+    return f'attachment; filename="{cleaned}"'
+
+
 def _flag(value):
     if value is None:
         return None
@@ -313,6 +324,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         size = os.path.getsize(path)
         self.send_response(200)
         self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Disposition", _attachment_disposition(path))
         self.send_header("Content-Length", str(size))
         self.end_headers()
         with open(path, "rb") as handle:

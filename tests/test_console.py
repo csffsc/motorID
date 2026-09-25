@@ -715,6 +715,48 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("formatTakeTime(detail.started_at)", text)
         self.assertIn("payload.time_zone || DEFAULT_TIME_ZONE", text)
 
+    def test_wav_badge_and_original_download_link(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+
+        anchor = text[
+            text.index('<audio id="player"'):
+            text.index('<div class="verdict-row">')
+        ]
+        self.assertIn('id="download-wav"', anchor)
+        self.assertIn(" download", anchor)
+        self.assertIn(">Download WAV<", anchor)
+
+        render_takes = text[
+            text.index("function renderTakes()"):
+            text.index("function renderLayers()")
+        ]
+        listed = render_takes.index("if (row.wav_path)")
+        badge = render_takes.index('className = "wav-badge"')
+        label = render_takes.index('badge.textContent = "WAV"')
+        self.assertLess(listed, badge)
+        self.assertLess(badge, label)
+        self.assertIn('setAttribute("aria-label", "Audio file available")', render_takes)
+
+        render = text[
+            text.index("function renderDetail()"):
+            text.index("async function loadTakes()")
+        ]
+        wav_condition = render.index("if (detail.wav_path)")
+        play_src = render.index('player.src = "/takes/" + detail.id + "/play";')
+        audio_href = render.index('download.href = "/takes/" + detail.id + "/audio";')
+        self.assertLess(wav_condition, play_src)
+        self.assertLess(wav_condition, audio_href)
+        self.assertLess(play_src, audio_href)
+        self.assertGreaterEqual(render.count("download.hidden = true"), 2)
+        self.assertGreaterEqual(render.count('download.removeAttribute("href")'), 2)
+        self.assertLess(render.index("if (!detail)"), render.index('download.removeAttribute("href")'))
+        self.assertLess(
+            render.index('download.removeAttribute("href")'),
+            wav_condition,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

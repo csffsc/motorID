@@ -82,6 +82,16 @@
   }
   #takes button[aria-current="true"] { background: #efe6d6; }
   #takes small { display: block; color: var(--muted); }
+  #takes .take-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  #takes .wav-badge {
+    flex: none;
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    padding: 0 5px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--muted);
+  }
   #stage { display: grid; grid-template-rows: auto 1fr auto; min-width: 0; min-height: 0; }
   #toolbar {
     display: flex;
@@ -125,6 +135,7 @@
   #detail p { margin: 4px 0; }
   #detail-stcs p { margin: 4px 0; }
   audio { width: 100%; }
+  #download-wav { margin-top: 8px; }
   #filter-dialog {
     width: min(640px, calc(100vw - 32px));
     max-height: min(860px, calc(100vh - 32px));
@@ -208,6 +219,7 @@
     <p id="detail-meta"></p>
     <div id="detail-stcs"></div>
     <audio id="player" controls></audio>
+    <a id="download-wav" download hidden>Download WAV</a>
     <div class="verdict-row">
       <button class="verdict" type="button" data-verdict="good">Good</button>
       <button class="verdict" type="button" data-verdict="bad">Bad</button>
@@ -606,12 +618,22 @@ function renderTakes() {
     button.type = "button";
     button.dataset.id = String(row.id);
     if (state.selected === row.id) button.setAttribute("aria-current", "true");
+    const heading = document.createElement("span");
+    heading.className = "take-heading";
     const title = document.createElement("strong");
     title.textContent = row.icao24 + " · " + takeLabel(row);
+    heading.append(title);
+    if (row.wav_path) {
+      const badge = document.createElement("span");
+      badge.className = "wav-badge";
+      badge.textContent = "WAV";
+      badge.setAttribute("aria-label", "Audio file available");
+      heading.append(badge);
+    }
     const meta = document.createElement("small");
     meta.textContent = formatTakeTime(row.started_at)
       + (row.verdict ? " · " + row.verdict : "");
-    button.append(title, meta);
+    button.append(heading, meta);
     button.addEventListener("click", () => selectTake(row.id));
     item.append(button);
     list.append(item);
@@ -645,12 +667,15 @@ function renderDetail() {
   const stcs = document.getElementById("detail-stcs");
   const note = document.getElementById("detail-note");
   const player = document.getElementById("player");
+  const download = document.getElementById("download-wav");
   stcs.replaceChildren();
   if (!detail) {
     title.textContent = "No take selected";
     meta.textContent = "";
     note.textContent = "";
     player.removeAttribute("src");
+    download.hidden = true;
+    download.removeAttribute("href");
     return;
   }
   title.textContent = detail.icao24 + " · " + takeLabel(detail);
@@ -672,9 +697,13 @@ function renderDetail() {
   note.textContent = detail.note || "";
   if (detail.wav_path) {
     player.src = "/takes/" + detail.id + "/play";
+    download.href = "/takes/" + detail.id + "/audio";
+    download.hidden = false;
   } else {
     player.removeAttribute("src");
     player.load();
+    download.hidden = true;
+    download.removeAttribute("href");
   }
   for (const button of document.querySelectorAll(".verdict")) {
     button.setAttribute("aria-pressed", button.dataset.verdict === detail.verdict ? "true" : "false");
