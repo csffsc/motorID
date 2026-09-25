@@ -1760,7 +1760,7 @@ canvas.addEventListener("pointermove", (event) => {
 canvas.addEventListener("pointerup", (event) => {
   const drag = state.drag;
   state.drag = null;
-  if (!drag || !state.showFilteredLines) return;
+  if (!drag) return;
   const moved = Math.hypot(event.clientX - drag.x, event.clientY - drag.y);
   if (!(moved < 5)) return;
   const rect = canvas.getBoundingClientRect();

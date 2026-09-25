@@ -825,6 +825,7 @@ class ConsoleTests(unittest.TestCase):
         ]
         self.assertLess(pointer.index("moved < 5"), pointer.index("selectTake("))
         self.assertLess(pointer.index('hit.kind === "flight"'), pointer.index("selectTake("))
+        self.assertNotIn("showFilteredLines", pointer)
 
         self.assertIn('id="detail-flight"', text)
         render = text[
