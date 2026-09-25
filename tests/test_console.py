@@ -900,6 +900,44 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("strokeFlightLine(ctx, project, row, false)", drawing)
         self.assertIn("strokeFlightLine(ctx, project, row, true)", drawing)
 
+    def test_path_filter_uses_rollup_overlap(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        for fragment in (
+            "<legend>Path</legend>",
+            'id="filter-path-from"',
+            'id="filter-path-to"',
+            'id="filter-path-elevation-min"',
+            'id="filter-path-elevation-max"',
+            'id="filter-path-lat-min"',
+            'id="filter-path-lat-max"',
+            'id="filter-path-lon-min"',
+            'id="filter-path-lon-max"',
+            'id="path-filter"',
+            "function openFilterDialog()",
+            "function pathBoundsActive(",
+            "function matchesPath(",
+            "function ensurePathRollups(",
+            "localDateKey(time.start)",
+            "elevation.min_ft",
+            "elevation.max_ft",
+            "position.start",
+            "pathBoundsActive(filter)",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, text)
+        loader = text[
+            text.index("async function ensurePathRollups()"):
+            text.index("function renderTakes()")
+        ]
+        self.assertLess(
+            loader.index("if (!filter || !pathBoundsActive(filter)) return;"),
+            loader.index('"/tracks?ids="'),
+        )
+        self.assertIn("start += 100", loader)
+        self.assertIn('addEventListener("click", openFilterDialog)', text)
+
 
 if __name__ == "__main__":
     unittest.main()

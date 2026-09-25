@@ -61,13 +61,14 @@
     border-bottom: 1px solid var(--line);
   }
   #take-count { color: var(--muted); font-size: 16px; }
-  #open-filter {
+  #open-filter, #path-filter {
     border: 1px solid var(--line);
     background: #fff;
     padding: 4px 10px;
     cursor: pointer;
   }
-  #open-filter[data-active="true"] { background: #1c1915; color: #fffdf8; }
+  #open-filter[data-active="true"], #path-filter[data-active="true"] { background: #1c1915; color: #fffdf8; }
+  #path-filter { position: absolute; top: 10px; right: 10px; }
   #takes { list-style: none; margin: 0; padding: 0; overflow: auto; }
   #takes li.take-row { display: flex; align-items: stretch; }
   #takes .plot-path { flex: none; width: 18px; height: 18px; margin: 14px 0 0 10px; }
@@ -121,6 +122,7 @@
     grid-template-columns: 1fr 1fr 1fr;
     background: rgba(255, 253, 248, 0.94);
     border-bottom: 3px solid var(--line);
+    padding-right: 84px;
   }
   #path-band[hidden] { display: none; }
   .path-division {
@@ -289,6 +291,7 @@
         <span class="path-label">Position</span>
         <span class="path-numbers" id="path-position"></span>
       </div>
+      <button type="button" id="path-filter">Filter</button>
     </div>
     <canvas id="map"></canvas>
     </div>
@@ -394,6 +397,37 @@
           </label>
         </div>
       </fieldset>
+      <fieldset>
+        <legend>Path</legend>
+        <div class="when-row">
+          <label class="stack">From <input id="filter-path-from" type="date"></label>
+          <label class="stack">To <input id="filter-path-to" type="date"></label>
+        </div>
+        <div class="when-row">
+          <label class="stack">Elevation at least (ft)
+            <input id="filter-path-elevation-min" type="number" min="0" step="any">
+          </label>
+          <label class="stack">Elevation at most (ft)
+            <input id="filter-path-elevation-max" type="number" min="0" step="any">
+          </label>
+        </div>
+        <div class="when-row">
+          <label class="stack">Latitude at least
+            <input id="filter-path-lat-min" type="number" step="any">
+          </label>
+          <label class="stack">Latitude at most
+            <input id="filter-path-lat-max" type="number" step="any">
+          </label>
+        </div>
+        <div class="when-row">
+          <label class="stack">Longitude at least
+            <input id="filter-path-lon-min" type="number" step="any">
+          </label>
+          <label class="stack">Longitude at most
+            <input id="filter-path-lon-max" type="number" step="any">
+          </label>
+        </div>
+      </fieldset>
     </div>
     <div id="filter-actions">
       <button type="button" id="filter-clear">Clear</button>
@@ -441,6 +475,8 @@ state.overviewGeneration = 0;
 state.checkedIds = [];
 state.checkedTracks = [];
 state.checkedGeneration = 0;
+state.rollups = {};
+state.rollupGeneration = 0;
 
 const canvas = document.getElementById("map");
 const tip = document.getElementById("tip");
@@ -536,8 +572,25 @@ function readFilter() {
     distanceMin: document.getElementById("filter-distance-min").value,
     distanceMax: document.getElementById("filter-distance-max").value,
     elevationMin: document.getElementById("filter-elevation-min").value,
-    elevationMax: document.getElementById("filter-elevation-max").value
+    elevationMax: document.getElementById("filter-elevation-max").value,
+    pathFrom: document.getElementById("filter-path-from").value,
+    pathTo: document.getElementById("filter-path-to").value,
+    pathElevationMin: document.getElementById("filter-path-elevation-min").value,
+    pathElevationMax: document.getElementById("filter-path-elevation-max").value,
+    pathLatMin: document.getElementById("filter-path-lat-min").value,
+    pathLatMax: document.getElementById("filter-path-lat-max").value,
+    pathLonMin: document.getElementById("filter-path-lon-min").value,
+    pathLonMax: document.getElementById("filter-path-lon-max").value
   };
+}
+
+function pathBoundsActive(filter) {
+  return Boolean(
+    filter.pathFrom || filter.pathTo
+    || filter.pathElevationMin !== "" || filter.pathElevationMax !== ""
+    || filter.pathLatMin !== "" || filter.pathLatMax !== ""
+    || filter.pathLonMin !== "" || filter.pathLonMax !== ""
+  );
 }
 
 function filterActive(filter) {
@@ -552,6 +605,7 @@ function filterActive(filter) {
   if (filter.lookup !== "any") return true;
   if (filter.distanceMin !== "" || filter.distanceMax !== "") return true;
   if (filter.elevationMin !== "" || filter.elevationMax !== "") return true;
+  if (pathBoundsActive(filter)) return true;
   return false;
 }
 
@@ -600,6 +654,39 @@ function matchesFilter(row, filter) {
     filter.elevationMin,
     filter.elevationMax
   )) return false;
+  if (!matchesPath(row, filter)) return false;
+  return true;
+}
+
+function rangesOverlap(start, end, minimum, maximum) {
+  if (minimum === "" && maximum === "") return true;
+  if (start == null || end == null || start === "" || end === "") return false;
+  if (minimum !== "" && end < minimum) return false;
+  if (maximum !== "" && start > maximum) return false;
+  return true;
+}
+
+function matchesPath(row, filter) {
+  if (!pathBoundsActive(filter)) return true;
+  if (!Object.hasOwn(state.rollups, row.id)) return true;
+  const rollup = state.rollups[row.id];
+  if (!rollup) return false;
+  const time = rollup.time || {};
+  const started = localDateKey(time.start);
+  const ended = localDateKey(time.end);
+  if (!rangesOverlap(started, ended, filter.pathFrom, filter.pathTo)) return false;
+  const elevation = rollup.elevation || {};
+  if (!rangesOverlap(elevation.min_ft, elevation.max_ft, filter.pathElevationMin, filter.pathElevationMax)) return false;
+  const position = rollup.position || {};
+  const start = position.start;
+  const end = position.end;
+  if (!start || !end) return false;
+  const latMin = Math.min(start.lat, end.lat);
+  const latMax = Math.max(start.lat, end.lat);
+  const lonMin = Math.min(start.lon, end.lon);
+  const lonMax = Math.max(start.lon, end.lon);
+  if (!rangesOverlap(latMin, latMax, filter.pathLatMin, filter.pathLatMax)) return false;
+  if (!rangesOverlap(lonMin, lonMax, filter.pathLonMin, filter.pathLonMax)) return false;
   return true;
 }
 
@@ -689,7 +776,10 @@ function validateRange(minimumInput, maximumInput) {
 function validateMetricRanges() {
   const pairs = [
     ["filter-distance-min", "filter-distance-max"],
-    ["filter-elevation-min", "filter-elevation-max"]
+    ["filter-elevation-min", "filter-elevation-max"],
+    ["filter-path-elevation-min", "filter-path-elevation-max"],
+    ["filter-path-lat-min", "filter-path-lat-max"],
+    ["filter-path-lon-min", "filter-path-lon-max"]
   ];
   return pairs.every(([minimumId, maximumId]) => validateRange(
     document.getElementById(minimumId),
@@ -709,9 +799,12 @@ function applyFilterDraft() {
   const total = state.takeTotal || state.takes.length;
   document.getElementById("filter-count").textContent = shown + " of " + total + " match";
   const button = document.getElementById("open-filter");
+  const pathButton = document.getElementById("path-filter");
   const active = filterActive(state.appliedFilter);
   button.dataset.active = active ? "true" : "false";
   button.textContent = active ? "Filtered" : "Filter";
+  pathButton.dataset.active = button.dataset.active;
+  pathButton.textContent = button.textContent;
   const status = document.getElementById("status");
   if (status.textContent !== "Loading chart" && status.textContent !== "Chart tile failed") {
     status.textContent = takesStatus();
@@ -768,6 +861,34 @@ function setChecked(id, on) {
 }
 
 function onFilterInput() {
+  applyFilterDraft();
+  renderTakes();
+  if (state.showFilteredLines) loadOverviewTracks();
+  ensurePathRollups();
+}
+
+async function ensurePathRollups() {
+  const generation = ++state.rollupGeneration;
+  const filter = state.appliedFilter;
+  if (!filter || !pathBoundsActive(filter)) return;
+  const pending = state.takes.filter((row) => {
+    return matchesFilter(row, filter) && !Object.hasOwn(state.rollups, row.id);
+  });
+  if (!pending.length) return;
+  for (let start = 0; start < pending.length; start += 100) {
+    const ids = pending.slice(start, start + 100).map((row) => row.id).join(",");
+    const payload = await getJson("/tracks?ids=" + ids);
+    if (generation !== state.rollupGeneration) return;
+    const seen = new Set();
+    for (const track of payload.tracks || []) {
+      state.rollups[track.take_id] = track.rollup || null;
+      seen.add(track.take_id);
+    }
+    for (const row of pending.slice(start, start + 100)) {
+      if (!seen.has(row.id)) state.rollups[row.id] = null;
+    }
+  }
+  if (generation !== state.rollupGeneration) return;
   applyFilterDraft();
   renderTakes();
   if (state.showFilteredLines) loadOverviewTracks();
@@ -1614,12 +1735,14 @@ canvas.addEventListener("wheel", (event) => {
 }, { passive: false });
 window.addEventListener("resize", draw);
 
-document.getElementById("open-filter").addEventListener("click", () => {
+function openFilterDialog() {
   renderTypeChips();
   onFilterInput();
   document.getElementById("filter-dialog").showModal();
   document.getElementById("filter-q").focus();
-});
+}
+document.getElementById("open-filter").addEventListener("click", openFilterDialog);
+document.getElementById("path-filter").addEventListener("click", openFilterDialog);
 document.getElementById("filter-form").addEventListener("input", onFilterInput);
 document.getElementById("filter-form").addEventListener("submit", (event) => {
   const form = document.getElementById("filter-form");
