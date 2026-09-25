@@ -761,6 +761,82 @@ class ConsoleTests(unittest.TestCase):
             wav_condition,
         )
 
+    def test_filtered_flight_lines_toggle(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+
+        self.assertIn('<input type="checkbox" id="show-filtered-lines">', text)
+        self.assertIn("Filtered flights", text)
+        self.assertIn("state.showFilteredLines = false", text)
+
+        loader = text[
+            text.index("async function loadOverviewTracks()"):
+            text.index("function onFilterInput()")
+        ]
+        self.assertIn("visibleTakes()", loader)
+        self.assertIn('"/tracks?ids="', loader)
+        self.assertIn("start += 100", loader)
+        empty = loader.index("if (!rows.length)")
+        request = loader.index('"/tracks?ids="')
+        self.assertLess(empty, request)
+        self.assertIn("generation !== state.overviewGeneration", loader)
+
+        refresh = text[
+            text.index("function onFilterInput()"):
+            text.index("function renderTakes()")
+        ]
+        self.assertLess(
+            refresh.index("renderTakes();"),
+            refresh.index("if (state.showFilteredLines) loadOverviewTracks();"),
+        )
+
+        paint = text[
+            text.index("function paint()"):
+            text.index("function makeProjector(")
+        ]
+        filtered = paint.index("if (state.showFilteredLines)")
+        draw_track = paint.index("drawTrack(ctx, project)")
+        self.assertLess(filtered, draw_track)
+        self.assertIn("else", paint[filtered:draw_track])
+
+        drawing = text[
+            text.index("function drawFilteredLines("):
+            text.index("function drawTrack(")
+        ]
+        self.assertIn('kind: "flight"', drawing)
+        self.assertIn("take_id: row.take_id", drawing)
+        self.assertLess(
+            drawing.index("row.take_id !== state.selected"),
+            drawing.index("row.take_id === state.selected"),
+        )
+
+        pointer = text[
+            text.index('canvas.addEventListener("pointerup"'):
+            text.index('canvas.addEventListener("wheel"')
+        ]
+        self.assertLess(pointer.index("moved < 5"), pointer.index("selectTake("))
+        self.assertLess(pointer.index('hit.kind === "flight"'), pointer.index("selectTake("))
+
+        self.assertIn('id="detail-flight"', text)
+        render = text[
+            text.index("function renderDetail()"):
+            text.index("async function loadTakes()")
+        ]
+        self.assertIn("track.flight", render)
+        self.assertIn("detail.closest_distance_km", render)
+        self.assertIn("detail.closest_altitude_ft", render)
+        self.assertIn("detail.audio_duration_s", render)
+        self.assertIn('player.src = "/takes/" + detail.id + "/play";', render)
+        self.assertIn('getElementById("detail-flight")', render)
+
+        box = text[
+            text.index("function trackBox()"):
+            text.index("async function loadAirways()")
+        ]
+        self.assertIn("state.overviewTracks", box)
+        self.assertIn("state.showFilteredLines", box)
+
 
 if __name__ == "__main__":
     unittest.main()
