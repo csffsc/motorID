@@ -27,7 +27,7 @@
     grid-template-rows: auto 1fr;
     color: var(--ink);
     background: var(--paper);
-    font: 15px/1.4 "Segoe UI", Helvetica, Arial, sans-serif;
+    font: 18px/1.45 "Segoe UI", Helvetica, Arial, sans-serif;
   }
   header {
     display: flex;
@@ -38,11 +38,11 @@
     border-bottom: 1px solid var(--line);
     background: var(--panel);
   }
-  h1 { margin: 0; font-size: 18px; font-weight: 650; }
+  h1 { margin: 0; font-size: 22px; font-weight: 650; }
   #status { margin: 0; color: var(--muted); }
   #layout {
     display: grid;
-    grid-template-columns: 240px 1fr 280px;
+    grid-template-columns: 320px 1fr 340px;
     min-height: 0;
   }
   aside, #detail {
@@ -51,7 +51,7 @@
     min-height: 0;
   }
   aside { display: grid; grid-template-rows: auto 1fr; }
-  #detail { overflow: auto; border-right: 0; border-left: 1px solid var(--line); padding: 12px; }
+  #detail { overflow: auto; border-right: 0; border-left: 6px solid var(--line); padding: 12px; }
   #take-bar {
     display: flex;
     justify-content: space-between;
@@ -60,7 +60,7 @@
     padding: 8px;
     border-bottom: 1px solid var(--line);
   }
-  #take-count { color: var(--muted); font-size: 13px; }
+  #take-count { color: var(--muted); font-size: 16px; }
   #open-filter {
     border: 1px solid var(--line);
     background: #fff;
@@ -79,13 +79,26 @@
     color: inherit;
     padding: 10px 12px;
     cursor: pointer;
+    font-size: 18px;
   }
   #takes button[aria-current="true"] { background: #efe6d6; }
-  #takes small { display: block; color: var(--muted); }
+  #takes small { display: block; color: var(--muted); font-size: 18px; }
+  #takes .group-break {
+    padding: 10px 12px 4px;
+    border-top: 4px solid var(--ink);
+    font-weight: 650;
+    font-size: 16px;
+  }
+  #takes .flight-swatch {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+  }
   #takes .take-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   #takes .wav-badge {
     flex: none;
-    font-size: 11px;
+    font-size: 14px;
     letter-spacing: 0.04em;
     padding: 0 5px;
     border: 1px solid var(--line);
@@ -109,7 +122,7 @@
   }
   legend { color: var(--muted); padding: 0 4px; }
   #map { width: 100%; height: 100%; display: block; background: #e7e1d6; touch-action: none; }
-  #credit { margin: 0; padding: 4px 12px 8px; color: var(--muted); font-size: 12px; }
+  #credit { margin: 0; padding: 4px 12px 8px; color: var(--muted); font-size: 14px; }
   #tip {
     position: fixed;
     z-index: 2;
@@ -119,7 +132,7 @@
     color: #fffdf8;
     border-radius: 4px;
     pointer-events: none;
-    font-size: 13px;
+    font-size: 16px;
   }
   label { display: flex; gap: 6px; align-items: center; }
   button.verdict, audio { margin-top: 8px; }
@@ -131,8 +144,8 @@
     cursor: pointer;
   }
   button.verdict[aria-pressed="true"] { background: #1c1915; color: #fffdf8; }
-  #detail h2 { margin: 0 0 8px; font-size: 16px; }
-  #detail p { margin: 4px 0; }
+  #detail h2 { margin: 0 0 8px; font-size: 22px; }
+  #detail p { margin: 4px 0; font-size: 18px; }
   #detail-stcs p { margin: 4px 0; }
   audio { width: 100%; }
   #download-wav { margin-top: 8px; }
@@ -190,6 +203,15 @@
   <aside>
     <div id="take-bar">
       <button type="button" id="open-filter">Filter</button>
+      <label>Sort
+        <select id="take-sort">
+          <option value="newest" selected>Newest</option>
+          <option value="oldest">Oldest</option>
+          <option value="closest">Closest</option>
+          <option value="icao">ICAO</option>
+          <option value="callsign">Callsign</option>
+        </select>
+      </label>
       <span id="take-count"></span>
     </div>
     <ul id="takes"></ul>
@@ -356,6 +378,7 @@ const state = {
   takeTotal: 0
 };
 state.showFilteredLines = false;
+state.takeSort = "newest";
 state.overviewTracks = [];
 state.overviewGeneration = 0;
 
@@ -520,10 +543,45 @@ function matchesFilter(row, filter) {
   return true;
 }
 
+function flightColor(id) {
+  const hue = (Number(id) * 47) % 360;
+  return "hsl(" + hue + " 62% 36%)";
+}
+
+function sortKey(row, sort) {
+  if (sort === "oldest") return row.id;
+  if (sort === "closest") {
+    const value = Number(row.closest_distance_km);
+    return Number.isFinite(value) ? value : Number.POSITIVE_INFINITY;
+  }
+  if (sort === "icao") return row.icao24 ? String(row.icao24).toLowerCase() : "\uffff";
+  if (sort === "callsign") return row.callsign ? String(row.callsign).toLowerCase() : "\uffff";
+  return -row.id;
+}
+
+function groupLabel(row, sort) {
+  if (sort === "icao") return row.icao24 || "Unknown";
+  if (sort === "callsign") return row.callsign || "Unknown";
+  if (sort === "closest") {
+    const value = Number(row.closest_distance_km);
+    if (!Number.isFinite(value)) return "No distance";
+    return value.toFixed(1) + " km";
+  }
+  return localDateKey(row.started_at) || "Unknown";
+}
+
 function visibleTakes() {
   const filter = state.appliedFilter;
-  if (!filter) return state.takes;
-  return state.takes.filter((row) => matchesFilter(row, filter));
+  const rows = filter ? state.takes.filter((row) => matchesFilter(row, filter)) : state.takes.slice();
+  const sort = state.takeSort || "newest";
+  rows.sort((a, b) => {
+    const left = sortKey(a, sort);
+    const right = sortKey(b, sort);
+    if (left < right) return -1;
+    if (left > right) return 1;
+    return b.id - a.id;
+  });
+  return rows;
 }
 
 function takesStatus() {
@@ -640,7 +698,17 @@ function renderTakes() {
     list.append(item);
     return;
   }
+  const sort = state.takeSort || "newest";
+  let previousGroup = null;
   for (const row of rows) {
+    const label = groupLabel(row, sort);
+    if (label !== previousGroup) {
+      const group = document.createElement("li");
+      group.className = "group-break";
+      group.textContent = label;
+      list.append(group);
+      previousGroup = label;
+    }
     const item = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
@@ -648,9 +716,12 @@ function renderTakes() {
     if (state.selected === row.id) button.setAttribute("aria-current", "true");
     const heading = document.createElement("span");
     heading.className = "take-heading";
+    const swatch = document.createElement("span");
+    swatch.className = "flight-swatch";
+    swatch.style.background = flightColor(row.id);
     const title = document.createElement("strong");
     title.textContent = row.icao24 + " · " + takeLabel(row);
-    heading.append(title);
+    heading.append(swatch, title);
     if (row.wav_path) {
       const badge = document.createElement("span");
       badge.className = "wav-badge";
@@ -698,7 +769,9 @@ function renderDetail() {
   const player = document.getElementById("player");
   const download = document.getElementById("download-wav");
   stcs.replaceChildren();
+  const card = document.getElementById("detail");
   if (!detail) {
+    card.style.borderLeftColor = "";
     title.textContent = "No take selected";
     meta.textContent = "";
     flightLine.textContent = "";
@@ -708,6 +781,7 @@ function renderDetail() {
     download.removeAttribute("href");
     return;
   }
+  card.style.borderLeftColor = flightColor(detail.id);
   title.textContent = detail.icao24 + " · " + takeLabel(detail);
   const engine = [detail.engine_model, detail.enthusiast_type].filter(Boolean).join(" ");
   const bits = [
@@ -1112,7 +1186,7 @@ function drawFilteredLines(ctx, project) {
 }
 
 function strokeFlightLine(ctx, project, row, selected) {
-  const color = selected ? "#9a3412" : "#c2410c";
+  const color = flightColor(row.take_id);
   const width = selected ? 3.5 : 2;
   for (const line of row.lines || []) {
     if (!line || line.length < 2) continue;
@@ -1141,7 +1215,8 @@ function strokeFlightLine(ctx, project, row, selected) {
 function drawTrack(ctx, project) {
   const track = state.track;
   if (!track) return;
-  for (const group of track.paths) strokePath(ctx, project, track.points, group, "#c2410c", 2.5);
+  const color = flightColor(track.take_id);
+  for (const group of track.paths) strokePath(ctx, project, track.points, group, color, 2.5);
   track.points.forEach((point, index) => {
     const [x, y] = project(point.lat, point.lon);
     ctx.beginPath();
@@ -1149,7 +1224,7 @@ function drawTrack(ctx, project) {
     ctx.arc(x, y, 6, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
-    ctx.fillStyle = "#9a3412";
+    ctx.fillStyle = color;
     ctx.arc(x, y, 4, 0, Math.PI * 2);
     ctx.fill();
     state.hits.push({ kind: "point", x, y, r: 8, point });
@@ -1303,6 +1378,12 @@ document.querySelectorAll('input[name="basemap"]').forEach((input) => {
     resetChartView();
     draw();
   });
+});
+
+document.getElementById("take-sort").addEventListener("change", (event) => {
+  state.takeSort = event.target.value;
+  renderTakes();
+  if (state.showFilteredLines) loadOverviewTracks();
 });
 
 document.getElementById("show-filtered-lines").addEventListener("change", (event) => {

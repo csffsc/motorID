@@ -28,6 +28,8 @@ from pass_tracker import (
     haversine_km,
 )
 from sbs import SbsRing, extract_icao, line_record
+from site_config import CENTER_LAT as FENCE_CENTER_LAT
+from site_config import CENTER_LON as FENCE_CENTER_LON
 from take_metrics import closest_metrics, point_metrics
 from type_designator import load_type_table
 
@@ -54,9 +56,7 @@ DUMP1090_PORT = int(os.environ.get("DUMP1090_PORT", "30003"))
 RECORD_AUDIO = _env_flag("MOTORID_RECORD", default=sys.platform != "darwin")
 
 # Catalog gate. The mic uses pass_tracker (8.8 km track, CPA inside 4 km).
-#42.518000, -71.108000
-FENCE_CENTER_LAT = 42.52862
-FENCE_CENTER_LON = -71.34803
+# The center is config.yaml, imported above.
 FENCE_RADIUS_KM = 4.0
 ALTITUDE_BREACH_FT = 10000
 WAV_RECORDING_SECONDS = 90
