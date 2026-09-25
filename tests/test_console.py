@@ -732,6 +732,13 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn('id="download-wav"', anchor)
         self.assertIn(" download", anchor)
         self.assertIn(">Download WAV<", anchor)
+        self.assertIn('id="player-toggle"', text)
+        self.assertIn('id="player-seek"', text)
+        self.assertIn('data-verdict="good"', text)
+        self.assertIn("background: #166534", text)
+        self.assertIn("background: #991b1b", text)
+        self.assertIn("background: #a16207", text)
+        self.assertNotIn("<audio id=\"player\" controls", text)
 
         render_takes = text[
             text.index("function renderTakes()"):

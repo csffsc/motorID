@@ -188,20 +188,54 @@
     font-size: 16px;
   }
   label { display: flex; gap: 6px; align-items: center; }
-  button.verdict, audio { margin-top: 8px; }
-  .verdict-row { display: flex; gap: 6px; }
-  button.verdict {
-    border: 1px solid var(--line);
-    background: #fff;
-    padding: 6px 10px;
-    cursor: pointer;
+  #player-box { margin-top: 8px; }
+  #player-box[hidden] { display: none; }
+  #player { display: none; }
+  #player-bar {
+    display: grid;
+    grid-template-columns: 72px 1fr auto;
+    gap: 8px;
+    align-items: center;
   }
-  button.verdict[aria-pressed="true"] { background: #1c1915; color: #fffdf8; }
+  #player-toggle {
+    border: 0;
+    background: #1d4e89;
+    color: #fffdf8;
+    padding: 10px 0;
+    cursor: pointer;
+    font-size: 16px;
+  }
+  #player-seek { width: 100%; accent-color: #1d4e89; }
+  #player-time { color: var(--muted); font-size: 14px; }
+  .verdict-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-top: 8px; }
+  button.verdict {
+    width: 100%;
+    border: 0;
+    color: #fffdf8;
+    padding: 10px 0;
+    cursor: pointer;
+    font-size: 16px;
+  }
+  button.verdict[data-verdict="good"] { background: #166534; }
+  button.verdict[data-verdict="bad"] { background: #991b1b; }
+  button.verdict[data-verdict="unsure"] { background: #a16207; }
+  button.verdict[aria-pressed="true"] { outline: 3px solid var(--ink); outline-offset: -3px; }
   #detail h2 { margin: 0 0 8px; font-size: 22px; }
   #detail p { margin: 4px 0; font-size: 18px; }
   #detail-stcs p { margin: 4px 0; }
-  audio { width: 100%; }
-  #download-wav { margin-top: 8px; }
+  #download-wav {
+    display: block;
+    width: 100%;
+    margin-top: 8px;
+    box-sizing: border-box;
+    background: #1c1915;
+    color: #fffdf8;
+    text-align: center;
+    text-decoration: none;
+    padding: 10px 0;
+    font-size: 16px;
+  }
+  #download-wav[hidden] { display: none; }
   #filter-dialog {
     width: min(640px, calc(100vw - 32px));
     max-height: min(860px, calc(100vh - 32px));
@@ -340,7 +374,14 @@
     <p id="detail-meta"></p>
     <p id="detail-flight"></p>
     <div id="detail-stcs"></div>
-    <audio id="player" controls></audio>
+    <div id="player-box" hidden>
+      <audio id="player" preload="metadata"></audio>
+      <div id="player-bar">
+        <button type="button" id="player-toggle" aria-label="Play">Play</button>
+        <input id="player-seek" type="range" min="0" max="0" step="0.1" value="0" aria-label="Position">
+        <span id="player-time">0:00 / 0:00</span>
+      </div>
+    </div>
     <a id="download-wav" download hidden>Download WAV</a>
     <div class="verdict-row">
       <button class="verdict" type="button" data-verdict="good">Good</button>
@@ -990,6 +1031,7 @@ function renderDetail() {
   const stcs = document.getElementById("detail-stcs");
   const note = document.getElementById("detail-note");
   const player = document.getElementById("player");
+  const playerBox = document.getElementById("player-box");
   const download = document.getElementById("download-wav");
   stcs.replaceChildren();
   const card = document.getElementById("detail");
@@ -1000,6 +1042,7 @@ function renderDetail() {
     flightLine.textContent = "";
     note.textContent = "";
     player.removeAttribute("src");
+    playerBox.hidden = true;
     download.hidden = true;
     download.removeAttribute("href");
     renderPathBand();
@@ -1040,11 +1083,13 @@ function renderDetail() {
   note.textContent = detail.note || "";
   if (detail.wav_path) {
     player.src = "/takes/" + detail.id + "/play";
+    playerBox.hidden = false;
     download.href = "/takes/" + detail.id + "/audio";
     download.hidden = false;
   } else {
     player.removeAttribute("src");
     player.load();
+    playerBox.hidden = true;
     download.hidden = true;
     download.removeAttribute("href");
   }
@@ -1750,6 +1795,45 @@ function openFilterDialog() {
 }
 document.getElementById("open-filter").addEventListener("click", openFilterDialog);
 document.getElementById("path-filter").addEventListener("click", openFilterDialog);
+const player = document.getElementById("player");
+const playerToggle = document.getElementById("player-toggle");
+const playerSeek = document.getElementById("player-seek");
+const playerTime = document.getElementById("player-time");
+let playerSeeking = false;
+
+function formatPlayerTime(seconds) {
+  if (!Number.isFinite(seconds)) return "0:00";
+  const total = Math.max(0, Math.round(seconds));
+  return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0");
+}
+
+function paintPlayer() {
+  const duration = Number.isFinite(player.duration) ? player.duration : 0;
+  playerSeek.max = String(duration || 0);
+  if (!playerSeeking) playerSeek.value = String(player.currentTime || 0);
+  playerTime.textContent = formatPlayerTime(player.currentTime) + " / " + formatPlayerTime(duration);
+  const label = player.paused ? "Play" : "Pause";
+  playerToggle.textContent = label;
+  playerToggle.setAttribute("aria-label", label);
+}
+
+playerToggle.addEventListener("click", () => {
+  if (!player.getAttribute("src")) return;
+  if (player.paused) player.play();
+  else player.pause();
+});
+player.addEventListener("play", paintPlayer);
+player.addEventListener("pause", paintPlayer);
+player.addEventListener("timeupdate", paintPlayer);
+player.addEventListener("loadedmetadata", paintPlayer);
+player.addEventListener("emptied", paintPlayer);
+playerSeek.addEventListener("pointerdown", () => { playerSeeking = true; });
+playerSeek.addEventListener("pointerup", () => { playerSeeking = false; });
+playerSeek.addEventListener("input", () => {
+  if (Number.isFinite(player.duration)) player.currentTime = Number(playerSeek.value);
+  paintPlayer();
+});
+
 document.getElementById("filter-form").addEventListener("input", onFilterInput);
 document.getElementById("path-band").addEventListener("input", onFilterInput);
 document.getElementById("filter-form").addEventListener("submit", (event) => {
