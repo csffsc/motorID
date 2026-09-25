@@ -882,11 +882,16 @@ class ConsoleTests(unittest.TestCase):
         ]
         self.assertIn("band.hidden = true", band)
         self.assertIn("flightColor(detail.id)", band)
-        self.assertIn("formatTakeTime(time.start)", band)
+        self.assertIn("pathLengthClock(time.start, time.end)", band)
+        self.assertIn("formatClock", band)
+        self.assertIn('label: "Min"', band)
+        self.assertIn('label: "Median"', band)
+        self.assertIn('label: "Max"', band)
         self.assertIn("elevation.min_ft", band)
         self.assertIn("elevation.median_ft", band)
         self.assertIn("elevation.max_ft", band)
-        self.assertIn("formatLatLon(position.start)", band)
+        self.assertIn("detail.closest_distance_km", band)
+        self.assertIn('toFixed(1) + " km"', band)
         self.assertIn("toFixed(4)", text)
         self.assertIn('className = "take-row"', text)
         self.assertIn('className = "plot-path"', text)
@@ -918,10 +923,6 @@ class ConsoleTests(unittest.TestCase):
             'id="filter-path-to"',
             'id="filter-path-elevation-min"',
             'id="filter-path-elevation-max"',
-            'id="filter-path-lat-min"',
-            'id="filter-path-lat-max"',
-            'id="filter-path-lon-min"',
-            'id="filter-path-lon-max"',
             'id="path-filter"',
             "function openFilterDialog()",
             "function pathBoundsActive(",
@@ -930,7 +931,6 @@ class ConsoleTests(unittest.TestCase):
             "localDateKey(time.start)",
             "elevation.min_ft",
             "elevation.max_ft",
-            "position.start",
             "pathBoundsActive(filter)",
         ):
             with self.subTest(fragment=fragment):
@@ -948,7 +948,9 @@ class ConsoleTests(unittest.TestCase):
         band = text[text.index('id="path-band"'):text.index('id="map"')]
         self.assertIn('id="filter-path-from"', band)
         self.assertIn('id="filter-path-elevation-min"', band)
-        self.assertIn('id="filter-path-lat-min"', band)
+        self.assertIn('id="filter-distance-min"', band)
+        self.assertIn('id="filter-distance-max"', band)
+        self.assertNotIn('id="filter-path-lat-min"', band)
         self.assertIn('form="filter-form"', band)
         self.assertIn('getElementById("path-band").addEventListener("input", onFilterInput)', text)
 

@@ -149,6 +149,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .path-numbers small {
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--muted);
+  }
   #path-band .when-row { margin-top: 8px; }
   #path-band label.stack { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
   #path-band input {
@@ -347,19 +352,11 @@
         <span class="path-label">Position</span>
         <span class="path-numbers" id="path-position"></span>
         <div class="when-row">
-          <label class="stack">Latitude at least
-            <input id="filter-path-lat-min" form="filter-form" type="number" step="any">
+          <label class="stack">Distance at least (km)
+            <input id="filter-distance-min" form="filter-form" type="number" min="0" step="any">
           </label>
-          <label class="stack">Latitude at most
-            <input id="filter-path-lat-max" form="filter-form" type="number" step="any">
-          </label>
-        </div>
-        <div class="when-row">
-          <label class="stack">Longitude at least
-            <input id="filter-path-lon-min" form="filter-form" type="number" step="any">
-          </label>
-          <label class="stack">Longitude at most
-            <input id="filter-path-lon-max" form="filter-form" type="number" step="any">
+          <label class="stack">Distance at most (km)
+            <input id="filter-distance-max" form="filter-form" type="number" min="0" step="any">
           </label>
         </div>
       </div>
@@ -459,14 +456,6 @@
       </fieldset>
       <fieldset>
         <legend>Closest approach</legend>
-        <div class="when-row">
-          <label class="stack">Distance at least (km)
-            <input id="filter-distance-min" type="number" min="0" step="any">
-          </label>
-          <label class="stack">Distance at most (km)
-            <input id="filter-distance-max" type="number" min="0" step="any">
-          </label>
-        </div>
         <div class="when-row">
           <label class="stack">Elevation at least (ft)
             <input id="filter-elevation-min" type="number" min="0" step="any">
@@ -624,11 +613,7 @@ function readFilter() {
     pathFrom: document.getElementById("filter-path-from").value,
     pathTo: document.getElementById("filter-path-to").value,
     pathElevationMin: document.getElementById("filter-path-elevation-min").value,
-    pathElevationMax: document.getElementById("filter-path-elevation-max").value,
-    pathLatMin: document.getElementById("filter-path-lat-min").value,
-    pathLatMax: document.getElementById("filter-path-lat-max").value,
-    pathLonMin: document.getElementById("filter-path-lon-min").value,
-    pathLonMax: document.getElementById("filter-path-lon-max").value
+    pathElevationMax: document.getElementById("filter-path-elevation-max").value
   };
 }
 
@@ -636,8 +621,6 @@ function pathBoundsActive(filter) {
   return Boolean(
     filter.pathFrom || filter.pathTo
     || filter.pathElevationMin !== "" || filter.pathElevationMax !== ""
-    || filter.pathLatMin !== "" || filter.pathLatMax !== ""
-    || filter.pathLonMin !== "" || filter.pathLonMax !== ""
   );
 }
 
@@ -725,16 +708,6 @@ function matchesPath(row, filter) {
   if (!rangesOverlap(started, ended, filter.pathFrom, filter.pathTo)) return false;
   const elevation = rollup.elevation || {};
   if (!rangesOverlap(elevation.min_ft, elevation.max_ft, filter.pathElevationMin, filter.pathElevationMax)) return false;
-  const position = rollup.position || {};
-  const start = position.start;
-  const end = position.end;
-  if (!start || !end) return false;
-  const latMin = Math.min(start.lat, end.lat);
-  const latMax = Math.max(start.lat, end.lat);
-  const lonMin = Math.min(start.lon, end.lon);
-  const lonMax = Math.max(start.lon, end.lon);
-  if (!rangesOverlap(latMin, latMax, filter.pathLatMin, filter.pathLatMax)) return false;
-  if (!rangesOverlap(lonMin, lonMax, filter.pathLonMin, filter.pathLonMax)) return false;
   return true;
 }
 
@@ -825,9 +798,7 @@ function validateMetricRanges() {
   const pairs = [
     ["filter-distance-min", "filter-distance-max"],
     ["filter-elevation-min", "filter-elevation-max"],
-    ["filter-path-elevation-min", "filter-path-elevation-max"],
-    ["filter-path-lat-min", "filter-path-lat-max"],
-    ["filter-path-lon-min", "filter-path-lon-max"]
+    ["filter-path-elevation-min", "filter-path-elevation-max"]
   ];
   return pairs.every(([minimumId, maximumId]) => validateRange(
     document.getElementById(minimumId),
@@ -1117,11 +1088,36 @@ function renderPathBand() {
   band.style.borderBottomColor = flightColor(detail.id);
   const time = rollup.time || {};
   const elevation = rollup.elevation || {};
-  const position = rollup.position || {};
-  fillNumbers("path-time", [formatTakeTime(time.start), formatTakeTime(time.end)]);
-  const heights = [elevation.min_ft, elevation.median_ft, elevation.max_ft].filter((value) => value != null);
-  fillNumbers("path-elevation", [heights.length ? heights.join(" · ") + " ft" : ""]);
-  fillNumbers("path-position", [formatLatLon(position.start), formatLatLon(position.end)]);
+  fillNumbers("path-time", [pathLengthClock(time.start, time.end)]);
+  fillLabeled("path-elevation", [
+    { label: "Min", value: elevation.min_ft },
+    { label: "Median", value: elevation.median_ft },
+    { label: "Max", value: elevation.max_ft }
+  ]);
+  const distance = detail.closest_distance_km;
+  fillNumbers("path-position", [
+    distance == null ? "" : Number(distance).toFixed(1) + " km"
+  ]);
+}
+
+function pathLengthClock(start, end) {
+  const started = Date.parse(String(start || ""));
+  const ended = Date.parse(String(end || ""));
+  if (Number.isNaN(started) || Number.isNaN(ended)) return "";
+  return formatClock((ended - started) / 1000);
+}
+
+function fillLabeled(id, rows) {
+  const node = document.getElementById(id);
+  node.replaceChildren();
+  for (const row of rows) {
+    if (row.value == null) continue;
+    const line = document.createElement("span");
+    const label = document.createElement("small");
+    label.textContent = row.label;
+    line.append(label, document.createTextNode(" " + row.value + " ft"));
+    node.append(line);
+  }
 }
 
 function fillNumbers(id, lines) {
