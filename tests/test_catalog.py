@@ -9,6 +9,7 @@ from catalog import (
     resolve_db_path,
     wav_catalog_path,
 )
+from take_metrics import ClosestMetrics
 
 
 class ResolveDbPathTests(unittest.TestCase):
@@ -63,6 +64,55 @@ class CatalogSchemaTests(unittest.TestCase):
                 ("reviewed_at", "TEXT"),
             ],
         )
+        take_columns = dict(self.catalog.column_types("takes"))
+        self.assertEqual(take_columns["closest_distance_km"], "REAL")
+        self.assertEqual(take_columns["closest_altitude_ft"], "REAL")
+        self.assertEqual(take_columns["closest_metrics_ready"], "INTEGER")
+
+    def test_migrate_adds_metric_columns_without_altering_existing_take(self):
+        old_path = os.path.join(self._dir.name, "old.sqlite")
+        conn = sqlite3.connect(old_path)
+        conn.executescript(
+            """
+            CREATE TABLE takes (
+                id INTEGER PRIMARY KEY,
+                started_at TEXT NOT NULL,
+                icao24 TEXT NOT NULL,
+                wav_path TEXT,
+                fence_radius_km REAL NOT NULL,
+                altitude_breach_ft INTEGER NOT NULL,
+                audio_fs INTEGER,
+                audio_duration_s REAL,
+                audio_device TEXT,
+                audio_mean REAL,
+                audio_range REAL
+            );
+            INSERT INTO takes (
+                id, started_at, icao24, wav_path,
+                fence_radius_km, altitude_breach_ft
+            ) VALUES (
+                7, '2026-09-22T04:00:00+00:00', 'ac90a8', 'keep.wav',
+                4.0, 10000
+            );
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        migrated = Catalog(old_path)
+        try:
+            row = migrated.take(7)
+            self.assertEqual(row["id"], 7)
+            self.assertEqual(row["started_at"], "2026-09-22T04:00:00+00:00")
+            self.assertEqual(row["icao24"], "ac90a8")
+            self.assertEqual(row["wav_path"], "keep.wav")
+            self.assertEqual(row["fence_radius_km"], 4.0)
+            self.assertEqual(row["altitude_breach_ft"], 10000)
+            self.assertIsNone(row["closest_distance_km"])
+            self.assertIsNone(row["closest_altitude_ft"])
+            self.assertEqual(row["closest_metrics_ready"], 0)
+        finally:
+            migrated.close()
 
     def test_journal_mode_is_wal(self):
         self.assertEqual(self.catalog.journal_mode(), "wal")
@@ -93,6 +143,43 @@ class CatalogSchemaTests(unittest.TestCase):
         self.assertAlmostEqual(row["audio_range"], 0.500)
         self.assertEqual(row["fence_radius_km"], 4.0)
         self.assertEqual(row["altitude_breach_ft"], 10000)
+
+    def test_closest_metrics_replace_as_one_pair_only_when_closer(self):
+        take_id = self.catalog.open_take("ac90a8", "t", 4.0, 10000)
+        self.assertTrue(
+            self.catalog.record_closest_metrics(
+                take_id,
+                ClosestMetrics(2.0, 2000.0),
+            )
+        )
+        self.assertFalse(
+            self.catalog.record_closest_metrics(
+                take_id,
+                ClosestMetrics(3.0, 500.0),
+            )
+        )
+        self.assertTrue(
+            self.catalog.record_closest_metrics(
+                take_id,
+                ClosestMetrics(1.0, 1500.0),
+            )
+        )
+        row = self.catalog.take(take_id)
+        self.assertEqual(row["closest_distance_km"], 1.0)
+        self.assertEqual(row["closest_altitude_ft"], 1500.0)
+        self.assertEqual(row["closest_metrics_ready"], 1)
+        review_row = self.catalog.review_row(take_id)
+        self.assertEqual(review_row["closest_distance_km"], 1.0)
+        self.assertEqual(review_row["closest_altitude_ft"], 1500.0)
+        self.assertEqual(review_row["closest_metrics_ready"], 1)
+
+    def test_mark_closest_metrics_ready_leaves_metric_values_null(self):
+        take_id = self.catalog.open_take("ac90a8", "t", 4.0, 10000)
+        self.catalog.mark_closest_metrics_ready(take_id)
+        row = self.catalog.take(take_id)
+        self.assertIsNone(row["closest_distance_km"])
+        self.assertIsNone(row["closest_altitude_ft"])
+        self.assertEqual(row["closest_metrics_ready"], 1)
 
     def test_wav_bytes_are_not_stored(self):
         wav = os.path.join(self._dir.name, "recording_ac90a8.wav")

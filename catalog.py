@@ -13,6 +13,7 @@ from typing import Optional
 from adsbdb import apply_aircraft, enabled as adsbdb_enabled, enthusiast_suffix, fetch_aircraft
 from derive import build_derived
 from faa_registry import lookup as lookup_faa
+from take_metrics import ClosestMetrics
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS takes (
@@ -26,7 +27,10 @@ CREATE TABLE IF NOT EXISTS takes (
     audio_duration_s REAL,
     audio_device TEXT,
     audio_mean REAL,
-    audio_range REAL
+    audio_range REAL,
+    closest_distance_km REAL,
+    closest_altitude_ft REAL,
+    closest_metrics_ready INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS sbs_lines (
@@ -104,6 +108,9 @@ SELECT
     takes.wav_path AS wav_path,
     takes.audio_mean AS audio_mean,
     takes.audio_range AS audio_range,
+    takes.closest_distance_km AS closest_distance_km,
+    takes.closest_altitude_ft AS closest_altitude_ft,
+    takes.closest_metrics_ready AS closest_metrics_ready,
     derived.manufacturer AS manufacturer,
     derived.model AS model,
     derived.submodel AS submodel,
@@ -136,6 +143,14 @@ LEFT JOIN reviews ON reviews.take_id = takes.id
 _SAVED_RE = re.compile(r"saved to\s+(\S+)")
 _MEAN_RE = re.compile(r"_mean_([+-]?\d+(?:\.\d+)?)_range_([+-]?\d+(?:\.\d+)?)")
 _FS_RE = re.compile(r"at\s+(\d+)\s+Hz")
+
+# CREATE TABLE IF NOT EXISTS will not add these to a database that already
+# has takes. migrate() ALTERs when a name is missing.
+_TAKES_ADDITIONS = (
+    ("closest_distance_km", "REAL"),
+    ("closest_altitude_ft", "REAL"),
+    ("closest_metrics_ready", "INTEGER NOT NULL DEFAULT 0"),
+)
 
 # CREATE TABLE IF NOT EXISTS will not add these to a database that already
 # has derived. migrate() ALTERs when a name is missing.
@@ -227,6 +242,10 @@ class Catalog:
     def migrate(self) -> None:
         with self._lock:
             self._conn.executescript(SCHEMA)
+            existing = {row[1] for row in self._conn.execute("PRAGMA table_info(takes)")}
+            for name, decl in _TAKES_ADDITIONS:
+                if name not in existing:
+                    self._conn.execute(f"ALTER TABLE takes ADD COLUMN {name} {decl}")
             existing = {row[1] for row in self._conn.execute("PRAGMA table_info(derived)")}
             for name, decl in _DERIVED_ADDITIONS:
                 if name not in existing:
@@ -262,6 +281,46 @@ class Catalog:
             )
             self._conn.commit()
             return int(cur.lastrowid)
+
+    def record_closest_metrics(
+        self,
+        take_id: int,
+        metrics: ClosestMetrics,
+    ) -> bool:
+        with self._lock:
+            cursor = self._conn.execute(
+                """
+                UPDATE takes
+                SET closest_distance_km=?,
+                    closest_altitude_ft=?,
+                    closest_metrics_ready=1
+                WHERE id=?
+                  AND (
+                    closest_distance_km IS NULL
+                    OR ? < closest_distance_km
+                  )
+                """,
+                (
+                    metrics.distance_km,
+                    metrics.altitude_ft,
+                    int(take_id),
+                    metrics.distance_km,
+                ),
+            )
+            self._conn.commit()
+            return cursor.rowcount == 1
+
+    def mark_closest_metrics_ready(self, take_id: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE takes
+                SET closest_metrics_ready=1
+                WHERE id=?
+                """,
+                (int(take_id),),
+            )
+            self._conn.commit()
 
     def insert_sbs_lines(self, take_id: int, records) -> None:
         if not records:
