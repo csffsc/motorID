@@ -149,6 +149,16 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  #path-band .when-row { margin-top: 8px; }
+  #path-band label.stack { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+  #path-band input {
+    width: 100%;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: inherit;
+    font-size: 16px;
+    padding: 4px 6px;
+  }
   #toolbar {
     display: flex;
     flex-wrap: wrap;
@@ -282,14 +292,42 @@
       <div class="path-division">
         <span class="path-label">Time</span>
         <span class="path-numbers" id="path-time"></span>
+        <div class="when-row">
+          <label class="stack">From <input id="filter-path-from" form="filter-form" type="date"></label>
+          <label class="stack">To <input id="filter-path-to" form="filter-form" type="date"></label>
+        </div>
       </div>
       <div class="path-division">
         <span class="path-label">Elevation</span>
         <span class="path-numbers" id="path-elevation"></span>
+        <div class="when-row">
+          <label class="stack">At least (ft)
+            <input id="filter-path-elevation-min" form="filter-form" type="number" min="0" step="any">
+          </label>
+          <label class="stack">At most (ft)
+            <input id="filter-path-elevation-max" form="filter-form" type="number" min="0" step="any">
+          </label>
+        </div>
       </div>
       <div class="path-division">
         <span class="path-label">Position</span>
         <span class="path-numbers" id="path-position"></span>
+        <div class="when-row">
+          <label class="stack">Latitude at least
+            <input id="filter-path-lat-min" form="filter-form" type="number" step="any">
+          </label>
+          <label class="stack">Latitude at most
+            <input id="filter-path-lat-max" form="filter-form" type="number" step="any">
+          </label>
+        </div>
+        <div class="when-row">
+          <label class="stack">Longitude at least
+            <input id="filter-path-lon-min" form="filter-form" type="number" step="any">
+          </label>
+          <label class="stack">Longitude at most
+            <input id="filter-path-lon-max" form="filter-form" type="number" step="any">
+          </label>
+        </div>
       </div>
       <button type="button" id="path-filter">Filter</button>
     </div>
@@ -394,37 +432,6 @@
           </label>
           <label class="stack">Elevation at most (ft)
             <input id="filter-elevation-max" type="number" min="0" step="any">
-          </label>
-        </div>
-      </fieldset>
-      <fieldset>
-        <legend>Path</legend>
-        <div class="when-row">
-          <label class="stack">From <input id="filter-path-from" type="date"></label>
-          <label class="stack">To <input id="filter-path-to" type="date"></label>
-        </div>
-        <div class="when-row">
-          <label class="stack">Elevation at least (ft)
-            <input id="filter-path-elevation-min" type="number" min="0" step="any">
-          </label>
-          <label class="stack">Elevation at most (ft)
-            <input id="filter-path-elevation-max" type="number" min="0" step="any">
-          </label>
-        </div>
-        <div class="when-row">
-          <label class="stack">Latitude at least
-            <input id="filter-path-lat-min" type="number" step="any">
-          </label>
-          <label class="stack">Latitude at most
-            <input id="filter-path-lat-max" type="number" step="any">
-          </label>
-        </div>
-        <div class="when-row">
-          <label class="stack">Longitude at least
-            <input id="filter-path-lon-min" type="number" step="any">
-          </label>
-          <label class="stack">Longitude at most
-            <input id="filter-path-lon-max" type="number" step="any">
           </label>
         </div>
       </fieldset>
@@ -1744,6 +1751,7 @@ function openFilterDialog() {
 document.getElementById("open-filter").addEventListener("click", openFilterDialog);
 document.getElementById("path-filter").addEventListener("click", openFilterDialog);
 document.getElementById("filter-form").addEventListener("input", onFilterInput);
+document.getElementById("path-band").addEventListener("input", onFilterInput);
 document.getElementById("filter-form").addEventListener("submit", (event) => {
   const form = document.getElementById("filter-form");
   if (!validateMetricRanges() || !form.checkValidity()) {

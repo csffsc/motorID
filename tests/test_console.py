@@ -905,7 +905,6 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(status, 200)
         text = body.decode("utf-8")
         for fragment in (
-            "<legend>Path</legend>",
             'id="filter-path-from"',
             'id="filter-path-to"',
             'id="filter-path-elevation-min"',
@@ -937,6 +936,12 @@ class ConsoleTests(unittest.TestCase):
         )
         self.assertIn("start += 100", loader)
         self.assertIn('addEventListener("click", openFilterDialog)', text)
+        band = text[text.index('id="path-band"'):text.index('id="map"')]
+        self.assertIn('id="filter-path-from"', band)
+        self.assertIn('id="filter-path-elevation-min"', band)
+        self.assertIn('id="filter-path-lat-min"', band)
+        self.assertIn('form="filter-form"', band)
+        self.assertIn('getElementById("path-band").addEventListener("input", onFilterInput)', text)
 
 
 if __name__ == "__main__":
