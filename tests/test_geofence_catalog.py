@@ -9,6 +9,7 @@ from unittest.mock import patch
 import geofence
 from catalog import Catalog
 from sbs import SbsRing
+from take_metrics import closest_metrics
 
 from tests.sbs_lines import (
     EDGE_LAT,
@@ -105,6 +106,30 @@ class GateTests(SessionCase):
             ),
         )
         self.assertEqual(row["closest_altitude_ft"], closest_altitude)
+        self.assertEqual(row["closest_metrics_ready"], 1)
+
+    def test_live_take_seeds_closest_metrics_from_archived_preroll(self):
+        session = self.session()
+        pre_roll = msg3(
+            alt=12000,
+            lat=geofence.FENCE_CENTER_LAT,
+            lon=geofence.FENCE_CENTER_LON,
+        )
+        with patch("sys.stdout", StringIO()):
+            self.assertIsNone(session.ingest(pre_roll))
+            take_id = session.ingest(msg3(alt=9600))
+
+        archived = self.catalog.sbs_lines(take_id)
+        expected = closest_metrics(
+            archived,
+            geofence.FENCE_CENTER_LAT,
+            geofence.FENCE_CENTER_LON,
+        )
+        row = self.catalog.take(take_id)
+        self.assertEqual(archived[0]["raw"], pre_roll)
+        self.assertIsNotNone(expected)
+        self.assertAlmostEqual(row["closest_distance_km"], expected.distance_km)
+        self.assertEqual(row["closest_altitude_ft"], expected.altitude_ft)
         self.assertEqual(row["closest_metrics_ready"], 1)
 
     def test_ac90a8_inside_opens_take_edge_and_far_do_not(self):
