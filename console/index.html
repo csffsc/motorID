@@ -1624,10 +1624,7 @@ function drawAirways(ctx, project) {
   }
 }
 
-function hover(event) {
-  const rect = canvas.getBoundingClientRect();
-  const x = event.clientX - rect.left;
-  const y = event.clientY - rect.top;
+function hitAt(x, y) {
   let found = null;
   for (const hit of state.hits) {
     if (hit.kind === "point") {
@@ -1638,6 +1635,14 @@ function hover(event) {
       found = hit;
     }
   }
+  return found;
+}
+
+function hover(event) {
+  const rect = canvas.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  const found = hitAt(x, y);
   if (!found) {
     tip.hidden = true;
     return;
@@ -1744,11 +1749,15 @@ document.querySelectorAll(".verdict").forEach((button) => {
 });
 
 canvas.addEventListener("pointerdown", (event) => {
-  state.drag = { x: event.clientX, y: event.clientY, panX: state.panX, panY: state.panY };
+  const rect = canvas.getBoundingClientRect();
+  const hit = hitAt(event.clientX - rect.left, event.clientY - rect.top);
+  state.drag = { x: event.clientX, y: event.clientY, panX: state.panX, panY: state.panY, hit };
   canvas.setPointerCapture(event.pointerId);
 });
 canvas.addEventListener("pointermove", (event) => {
   if (state.drag) {
+    const moved = Math.hypot(event.clientX - state.drag.x, event.clientY - state.drag.y);
+    if (moved < 8) return;
     state.panX = state.drag.panX + (event.clientX - state.drag.x);
     state.panY = state.drag.panY + (event.clientY - state.drag.y);
     draw();
@@ -1762,15 +1771,7 @@ canvas.addEventListener("pointerup", (event) => {
   state.drag = null;
   if (!drag) return;
   const moved = Math.hypot(event.clientX - drag.x, event.clientY - drag.y);
-  if (!(moved < 5)) return;
-  const rect = canvas.getBoundingClientRect();
-  const x = event.clientX - rect.left;
-  const y = event.clientY - rect.top;
-  let found = null;
-  for (const hit of state.hits) {
-    if (hit.kind === "flight" && distanceToSegment(x, y, hit.a, hit.b) < 8) found = hit;
-  }
-  if (found) selectTake(found.take_id);
+  if (moved < 8 && drag.hit && drag.hit.kind === "flight") selectTake(drag.hit.take_id);
 });
 canvas.addEventListener("wheel", (event) => {
   event.preventDefault();

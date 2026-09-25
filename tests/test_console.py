@@ -823,8 +823,9 @@ class ConsoleTests(unittest.TestCase):
             text.index('canvas.addEventListener("pointerup"'):
             text.index('canvas.addEventListener("wheel"')
         ]
-        self.assertLess(pointer.index("moved < 5"), pointer.index("selectTake("))
+        self.assertLess(pointer.index("moved < 8"), pointer.index("selectTake("))
         self.assertLess(pointer.index('hit.kind === "flight"'), pointer.index("selectTake("))
+        self.assertIn("drag.hit.take_id", pointer)
         self.assertNotIn("showFilteredLines", pointer)
 
         self.assertIn('id="detail-flight"', text)
