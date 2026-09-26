@@ -101,7 +101,8 @@
     border-radius: 3px;
   }
   #takes .take-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  #takes .wav-badge {
+  #takes .take-badges { display: flex; gap: 4px; margin-left: auto; flex: none; }
+  #takes .wav-badge, #takes .seen-badge {
     flex: none;
     font-size: 14px;
     letter-spacing: 0.04em;
@@ -110,6 +111,9 @@
     border-radius: 999px;
     color: var(--muted);
   }
+  #takes .seen-badge { border-color: var(--fence); color: var(--fence); }
+  #detail-seen:empty { display: none; }
+  #detail-seen { color: var(--fence); font-weight: 650; }
   #stage { display: grid; grid-template-rows: auto 1fr auto; min-width: 0; min-height: 0; }
   #chart { position: relative; min-width: 0; min-height: 0; }
   #path-band {
@@ -369,6 +373,7 @@
   <section id="detail">
     <h2 id="detail-title">No take selected</h2>
     <p id="detail-meta"></p>
+    <p id="detail-seen"></p>
     <p id="detail-flight"></p>
     <div id="detail-stcs"></div>
     <div id="player-box" hidden>
@@ -538,6 +543,15 @@ async function getJson(path) {
 function takeLabel(row) {
   const type = [row.manufacturer, row.model, row.icao_type].filter(Boolean).join(" ");
   return type || row.icao24;
+}
+
+function seenBeforeLabel(row) {
+  const count = Number(row && row.prior_count);
+  if (!row || !row.seen_before || !Number.isFinite(count) || count < 1) return "";
+  const prior = count === 1 ? "1 prior take" : count + " prior takes";
+  let text = "Seen before · " + prior;
+  if (row.prior_started_at) text += " · previous " + formatTakeTime(row.prior_started_at);
+  return text;
 }
 
 function formatTakeTime(value) {
@@ -968,16 +982,29 @@ function renderTakes() {
     const title = document.createElement("strong");
     title.textContent = row.icao24 + " · " + takeLabel(row);
     heading.append(swatch, title);
+    const seen = seenBeforeLabel(row);
+    const badges = document.createElement("span");
+    badges.className = "take-badges";
+    if (seen) {
+      const badge = document.createElement("span");
+      badge.className = "seen-badge";
+      badge.textContent = "Seen " + Number(row.prior_count);
+      badge.setAttribute("aria-label", seen);
+      badges.append(badge);
+    }
     if (row.wav_path) {
       const badge = document.createElement("span");
       badge.className = "wav-badge";
       badge.textContent = "WAV";
       badge.setAttribute("aria-label", "Audio file available");
-      heading.append(badge);
+      badges.append(badge);
     }
+    if (badges.childNodes.length) heading.append(badges);
     const meta = document.createElement("small");
-    meta.textContent = formatTakeTime(row.started_at)
-      + (row.verdict ? " · " + row.verdict : "");
+    const metaBits = [formatTakeTime(row.started_at)];
+    if (row.verdict) metaBits.push(row.verdict);
+    if (seen && row.prior_started_at) metaBits.push("previous " + formatTakeTime(row.prior_started_at));
+    meta.textContent = metaBits.join(" · ");
     button.append(heading, meta);
     button.addEventListener("click", () => selectTake(row.id));
     item.append(plot, button);
@@ -1009,6 +1036,7 @@ function renderDetail() {
   const detail = state.detail;
   const title = document.getElementById("detail-title");
   const meta = document.getElementById("detail-meta");
+  const seen = document.getElementById("detail-seen");
   const flightLine = document.getElementById("detail-flight");
   const stcs = document.getElementById("detail-stcs");
   const note = document.getElementById("detail-note");
@@ -1021,6 +1049,7 @@ function renderDetail() {
     card.style.borderLeftColor = "";
     title.textContent = "No take selected";
     meta.textContent = "";
+    seen.textContent = "";
     flightLine.textContent = "";
     note.textContent = "";
     player.removeAttribute("src");
@@ -1041,6 +1070,7 @@ function renderDetail() {
     formatTakeTime(detail.started_at)
   ].filter(Boolean);
   meta.textContent = bits.join(" · ");
+  seen.textContent = seenBeforeLabel(detail);
   const track = state.track;
   const flight = track && track.flight;
   const characteristics = [];

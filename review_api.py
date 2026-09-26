@@ -142,6 +142,9 @@ def _summary(row: dict) -> dict:
         "engine_horsepower": row["engine_horsepower"],
         "registry_hit": bool(row["registry_hit"]),
         "verdict": row["verdict"],
+        "seen_before": bool(row.get("seen_before")),
+        "prior_count": int(row.get("prior_count") or 0),
+        "prior_started_at": row.get("prior_started_at"),
     }
 
 

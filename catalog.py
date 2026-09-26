@@ -104,7 +104,38 @@ CREATE TABLE IF NOT EXISTS reviews (
 );
 """
 
-_REVIEW_ROWS = """
+# Earlier takes of the same stable Mode S hex. takes_for_icao returns every
+# column and cannot tell a non-ICAO address from a stable hex.
+_STABLE_MODE_S_SQL = (
+    "LOWER(TRIM(takes.icao24)) GLOB "
+    "'[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'"
+)
+_PRIOR_STABLE_FROM = """
+    FROM takes AS prior
+    LEFT JOIN derived AS prior_derived ON prior_derived.take_id = prior.id
+    WHERE prior.icao24 = takes.icao24 COLLATE NOCASE
+      AND prior.id < takes.id
+      AND COALESCE(prior_derived.addr_non_icao, 0) = 0
+"""
+_SEEN_BEFORE_COLUMNS = f"""
+    CASE
+        WHEN COALESCE(derived.addr_non_icao, 0) != 0 THEN 0
+        WHEN NOT ({_STABLE_MODE_S_SQL}) THEN 0
+        ELSE (SELECT COUNT(*) {_PRIOR_STABLE_FROM})
+    END AS prior_count,
+    CASE
+        WHEN COALESCE(derived.addr_non_icao, 0) != 0 THEN NULL
+        WHEN NOT ({_STABLE_MODE_S_SQL}) THEN NULL
+        ELSE (
+            SELECT prior.started_at
+            {_PRIOR_STABLE_FROM}
+            ORDER BY prior.id DESC
+            LIMIT 1
+        )
+    END AS prior_started_at,
+"""
+
+_REVIEW_ROWS = f"""
 SELECT
     takes.id AS id,
     takes.started_at AS started_at,
@@ -136,6 +167,7 @@ SELECT
     reviews.verdict AS verdict,
     reviews.note AS note,
     reviews.reviewed_at AS reviewed_at,
+    {_SEEN_BEFORE_COLUMNS}
     EXISTS (
         SELECT 1 FROM aircraft_json_snapshots AS snap
         WHERE snap.take_id = takes.id
@@ -233,6 +265,16 @@ def wav_catalog_path(printed: str) -> str:
     if os.path.isabs(text):
         return os.path.basename(text)
     return text
+
+
+def _finish_review_row(row) -> dict:
+    item = dict(row)
+    count = int(item["prior_count"] or 0)
+    item["prior_count"] = count
+    item["seen_before"] = count > 0
+    if count < 1:
+        item["prior_started_at"] = None
+    return item
 
 
 def audio_fields_from_stdout(stdout: str, device: Optional[str], duration_s):
@@ -696,7 +738,7 @@ class Catalog:
                 _REVIEW_ROWS + " ORDER BY takes.id DESC LIMIT ?",
                 (int(limit),),
             ).fetchall()
-        return [dict(row) for row in rows]
+        return [_finish_review_row(row) for row in rows]
 
     def review_row(self, take_id: int):
         with self._lock:
@@ -706,7 +748,7 @@ class Catalog:
             ).fetchone()
         if row is None:
             return None
-        return dict(row)
+        return _finish_review_row(row)
 
     def replace_review(self, take_id: int, verdict: str, note, reviewed_at: str) -> dict:
         """Store the current verdict. Does not write sbs_lines or derived."""

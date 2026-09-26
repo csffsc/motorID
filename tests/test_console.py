@@ -786,6 +786,17 @@ class ConsoleTests(unittest.TestCase):
         self.assertLess(listed, badge)
         self.assertLess(badge, label)
         self.assertIn('setAttribute("aria-label", "Audio file available")', render_takes)
+        self.assertIn("function seenBeforeLabel(row)", text)
+        self.assertIn('className = "seen-badge"', render_takes)
+        self.assertIn('badge.textContent = "Seen " + Number(row.prior_count)', render_takes)
+        self.assertIn("seenBeforeLabel(row)", render_takes)
+        self.assertIn('id="detail-seen"', text)
+        render = text[
+            text.index("function renderDetail()"):
+            text.index("function formatLatLon(")
+        ]
+        self.assertIn("seenBeforeLabel(detail)", render)
+        self.assertLess(render.index("if (!detail)"), render.index('seen.textContent = ""'))
 
         render = text[
             text.index("function renderDetail()"):
