@@ -9,6 +9,7 @@ from catalog import (
     SCHEMA,
     Catalog,
     audio_fields_from_stdout,
+    recording_directory,
     resolve_db_path,
     wav_catalog_path,
 )
@@ -352,6 +353,36 @@ class AudioStdoutTests(unittest.TestCase):
         printed = wav_catalog_path("/tmp/takes/recording_ac90a8_mean_1.000_range_2.000.wav")
         self.assertEqual(printed, "recording_ac90a8_mean_1.000_range_2.000.wav")
         self.assertFalse(os.path.isabs(printed))
+
+    def test_recording_directory_uses_ssd_when_writable(self):
+        with tempfile.TemporaryDirectory() as data, tempfile.TemporaryDirectory() as cwd:
+            self.assertEqual(recording_directory(cwd=cwd, data_dir=data), data)
+
+    def test_recording_directory_falls_back_when_missing_or_not_writable(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            missing = os.path.join(cwd, "missing")
+            self.assertEqual(recording_directory(cwd=cwd, data_dir=missing), cwd)
+            os.makedirs(missing)
+            os.chmod(missing, 0o555)
+            try:
+                self.assertEqual(recording_directory(cwd=cwd, data_dir=missing), cwd)
+            finally:
+                os.chmod(missing, 0o755)
+
+    def test_ssd_saved_path_stays_absolute_for_the_api(self):
+        with tempfile.TemporaryDirectory() as data:
+            name = "recording_ac90a8_mean_1.000_range_2.000.wav"
+            printed = os.path.join(data, name)
+            with mock.patch("catalog.DATA_RECORDING_DIR", data):
+                stored = wav_catalog_path(printed)
+                fields = audio_fields_from_stdout(
+                    f"Recording stopped and saved to {printed}\n",
+                    "USB",
+                    90,
+                )
+            self.assertEqual(stored, os.path.abspath(printed))
+            self.assertEqual(fields["wav_path"], os.path.abspath(printed))
+            self.assertTrue(os.path.isabs(fields["wav_path"]))
 
 
 if __name__ == "__main__":

@@ -240,6 +240,18 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertNotEqual(body, inside_bytes)
 
+        with tempfile.TemporaryDirectory() as data_dir:
+            ssd_name = "recording_ac90a8_ssd.wav"
+            ssd_path = os.path.join(data_dir, ssd_name)
+            ssd_bytes = b"RIFF" + b"\x00" * 4 + b"WAVE-ssd"
+            with open(ssd_path, "wb") as handle:
+                handle.write(ssd_bytes)
+            self.catalog.patch_audio(take_id, ssd_path, 32000, 90, "USB", 0.5, 0.25)
+            with unittest.mock.patch("review_api.DATA_RECORDING_DIR", data_dir):
+                status, body, _ = self.request("GET", f"/takes/{take_id}/audio")
+            self.assertEqual(status, 200)
+            self.assertEqual(body, ssd_bytes)
+
         os.makedirs(os.path.join(self._dir.name, "clips"))
         self.catalog.patch_audio(take_id, "clips", 32000, 90, "USB", 0.5, 0.25)
         status, body, _ = self.request("GET", f"/takes/{take_id}/audio")

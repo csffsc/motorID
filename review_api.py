@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from catalog import Catalog, resolve_db_path
+from catalog import DATA_RECORDING_DIR, Catalog, resolve_db_path
 from console_tracks import (
     Pcm16Wav,
     backfill_closest_metrics,
@@ -52,12 +52,14 @@ def resolve_time_zone(environ=None) -> str:
 
 
 def resolve_wav(catalog_dir: str, wav_path) -> str:
-    """Resolve a stored wav_path under catalog_dir, or refuse it."""
+    """Resolve a stored wav_path under catalog_dir, or under the SSD directory."""
     if wav_path is None:
         raise WavPathError(404)
     text = str(wav_path).strip()
-    if not text or os.path.isabs(text):
-        raise WavPathError(404 if not text else 403)
+    if not text:
+        raise WavPathError(404)
+    if os.path.isabs(text):
+        return _resolve_data_wav(text)
     parts = text.replace("\\", "/").split("/")
     if any(part == ".." for part in parts):
         raise WavPathError(403)
@@ -65,6 +67,25 @@ def resolve_wav(catalog_dir: str, wav_path) -> str:
     candidate = os.path.realpath(os.path.join(root, *parts))
     try:
         inside = os.path.commonpath([root, candidate]) == root
+    except ValueError:
+        inside = False
+    if not inside:
+        raise WavPathError(403)
+    if not os.path.isfile(candidate):
+        raise WavPathError(404)
+    return candidate
+
+
+def _resolve_data_wav(text: str) -> str:
+    parts = text.replace("\\", "/").split("/")
+    if any(part == ".." for part in parts):
+        raise WavPathError(403)
+    root = os.path.realpath(DATA_RECORDING_DIR)
+    if not os.path.isdir(root):
+        raise WavPathError(403)
+    candidate = os.path.realpath(text)
+    try:
+        inside = os.path.commonpath([root, candidate]) == root and candidate != root
     except ValueError:
         inside = False
     if not inside:

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 import threading
 from datetime import datetime, timezone
 from typing import Optional
@@ -175,6 +176,45 @@ _DERIVED_ADDITIONS = (
 )
 
 
+DATA_RECORDING_DIR = "/mnt/ssd/motorID_data"
+
+
+def recording_directory(cwd=None, data_dir=None) -> str:
+    """SSD directory when it exists and is writable, otherwise the working directory."""
+    base = os.getcwd() if cwd is None else cwd
+    root = DATA_RECORDING_DIR if data_dir is None else data_dir
+    if _directory_writable(root):
+        return root
+    return base
+
+
+def _directory_writable(path: str) -> bool:
+    if not os.path.isdir(path):
+        return False
+    try:
+        fd, name = tempfile.mkstemp(prefix=".motorid-write-", dir=path)
+    except OSError:
+        return False
+    os.close(fd)
+    try:
+        os.remove(name)
+    except OSError:
+        return False
+    return True
+
+
+def _under_recording_dir(path: str) -> bool:
+    root = os.path.realpath(DATA_RECORDING_DIR)
+    if not os.path.isdir(root):
+        return False
+    candidate = os.path.realpath(path)
+    try:
+        inside = os.path.commonpath([root, candidate]) == root
+    except ValueError:
+        return False
+    return inside and candidate != root
+
+
 def resolve_db_path(environ=None, cwd=None) -> str:
     """MOTORID_DB if set, otherwise motorid.sqlite in cwd."""
     env = os.environ if environ is None else environ
@@ -186,8 +226,10 @@ def resolve_db_path(environ=None, cwd=None) -> str:
 
 
 def wav_catalog_path(printed: str) -> str:
-    """Store a basename or a relative path, never a blob and not an absolute path."""
+    """Store a basename, a relative path, or an absolute path inside the SSD directory."""
     text = str(printed).strip()
+    if _under_recording_dir(text):
+        return os.path.abspath(text)
     if os.path.isabs(text):
         return os.path.basename(text)
     return text
