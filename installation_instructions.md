@@ -182,6 +182,14 @@ python -m faa_registry build path/to/ReleasableAircraft.zip --db /mnt/ssd/motorI
 
 `motorid-geofence.service` sets `MOTORID_FAA_DB` to that SSD path. When the file is there, the join uses it. When the SSD is not connected, the join uses `faa_registry.sqlite` in the working directory. The Pi does not need the zip. The join key is the Mode S hex (`takes.icao24`). A callsign such as `DAL2614` is never the key.
 
+Stop the recorder, then rewrite takes that already closed. This does not download the zip and does not call adsbdb:
+
+```bash
+python -m faa_registry backfill
+```
+
+`MOTORID_ADSBDB=1 python -m faa_registry backfill --photos` also caches one aircraft record per stable hex, including the photo URLs. It does not call `?callsign=` and does not store flight routes. Without that flag, `--photos` still rewrites the FAA fields and skips the network.
+
 If that index file is missing, recording still runs. Derived make/model stay on `aircraft.json` `t` plus the type table.
 
 `MOTORID_ADSBDB=1` asks `api.adsbdb.com` for a registration only when the FAA index missed and `reg` is still empty. The default is off. That client does not call `?callsign=` and does not store flight routes.

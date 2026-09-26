@@ -17,6 +17,8 @@ import geofence
 from adsbdb import aircraft_url, apply_aircraft, classify_response, enabled, fetch_aircraft
 from catalog import Catalog
 from faa_registry import (
+    backfill,
+    backfill_photos,
     build,
     decode_engine_type,
     faa_db_destination,
@@ -258,6 +260,72 @@ class DerivedJoinTests(unittest.TestCase):
             os.environ.pop("MOTORID_ADSBDB", None)
         else:
             os.environ["MOTORID_ADSBDB"] = self._old_adsb
+
+    def test_backfill_rewrites_closed_takes_from_the_faa_index(self):
+        os.environ["MOTORID_ADSBDB"] = "1"
+        first = self.catalog.open_take("a46310", "t1", 4.0, 10000)
+        second = self.catalog.open_take("A46310", "t2", 4.0, 10000)
+        self.catalog.upsert_derived(first, {"model": None, "engine_model": None})
+        self.catalog.upsert_derived(second, {"model": None, "engine_model": None})
+
+        def explode(_hex_code):
+            raise AssertionError("network")
+
+        self.catalog.adsbdb_fetch = explode
+        count = backfill(self.catalog, TYPE_TABLE)
+        self.assertEqual(count, 2)
+        self.assertEqual(self.catalog.derived(first)["engine_model"], "CFM56-5B3/3")
+        self.assertEqual(self.catalog.derived(second)["model"], "A321-211")
+
+    def test_photo_backfill_fetches_an_faa_hit_once(self):
+        self.catalog.open_take("a46310", "t1", 4.0, 10000)
+        self.catalog.open_take("a46310", "t2", 4.0, 10000)
+        calls = []
+
+        def fetch(hex_code):
+            calls.append(hex_code)
+            return {
+                "hit": True,
+                "aircraft": {
+                    "url_photo": "https://example.test/n382dn.jpg",
+                    "type": "A321 211SL",
+                },
+            }
+
+        fetched, skipped = backfill_photos(self.catalog, fetch)
+        self.assertEqual((fetched, skipped), (1, 0))
+        self.assertEqual(calls, ["a46310"])
+        again, skipped_again = backfill_photos(self.catalog, fetch)
+        self.assertEqual((again, skipped_again), (0, 1))
+        self.assertEqual(len(calls), 1)
+        os.environ["MOTORID_ADSBDB"] = "1"
+        self.assertEqual(backfill(self.catalog, TYPE_TABLE), 2)
+        self.assertEqual(
+            self.catalog.derived(self.catalog.take_ids()[0])["enthusiast_type"],
+            "SL",
+        )
+
+    def test_photo_backfill_skips_non_icao_and_retries_transient_failure(self):
+        hidden = self.catalog.open_take("ac90a8", "t1", 4.0, 10000)
+        self.catalog.upsert_derived(hidden, {"addr_non_icao": 1})
+        self.catalog.open_take("not-a-hex", "t2", 4.0, 10000)
+        self.catalog.open_take("~ac90a8", "t3", 4.0, 10000)
+        calls = []
+
+        def fetch(hex_code):
+            calls.append(hex_code)
+            return None
+
+        fetched, skipped = backfill_photos(self.catalog, fetch)
+        self.assertEqual((fetched, skipped, calls), (0, 0, []))
+
+        self.catalog.open_take("a46310", "t4", 4.0, 10000)
+        fetched, skipped = backfill_photos(self.catalog, fetch)
+        self.assertEqual((fetched, skipped), (0, 0))
+        self.assertEqual(calls, ["a46310"])
+        self.assertIsNone(self.catalog.cached_aircraft("a46310"))
+        backfill_photos(self.catalog, fetch)
+        self.assertEqual(calls, ["a46310", "a46310"])
 
     def _take(self, icao24, snapshot, callsign="DAL2614"):
         take_id = self.catalog.open_take(icao24, "t", 4.0, 10000)

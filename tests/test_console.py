@@ -645,6 +645,8 @@ class ConsoleTests(unittest.TestCase):
                 self.assertIn(fragment, text)
         for preserved in (
             "detail.engine_model",
+            "detail.serial_number",
+            "detail.url_photo_thumbnail",
             "detail.stcs",
             "formatTakeTime",
             "VFR_Sectional",
