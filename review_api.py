@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import urllib.parse
 import wave
 from datetime import datetime, timezone
@@ -439,7 +440,13 @@ def make_server(
     return server
 
 
+def _sigterm_as_interrupt(_signum, _frame):
+    """systemctl stop sends SIGTERM. Treat it like Ctrl+C so cleanup runs."""
+    raise KeyboardInterrupt
+
+
 def main(argv=None) -> int:
+    signal.signal(signal.SIGTERM, _sigterm_as_interrupt)
     parser = argparse.ArgumentParser(description="Localhost take review API")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     args = parser.parse_args(argv)

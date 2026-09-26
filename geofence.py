@@ -674,17 +674,24 @@ def _close_departed(session: CaptureSession, recorder: TakeRecorder) -> None:
             session.close_take(icao24)
 
 
-def monitor_network() -> None:
+def _sigterm_as_interrupt(_signum, _frame):
+    """systemctl stop sends SIGTERM. Treat it like Ctrl+C so cleanup runs."""
+    raise KeyboardInterrupt
+
+
+def monitor_network() -> int:
+    """Run until stopped. 0 is a clean stop; anything else asks systemd to restart."""
     faa_db = resolve_faa_db_path()
     catalog = Catalog(resolve_db_path(), faa_db_path=faa_db)
     sock = None
     recorder = TakeRecorder()
+    exit_code = 0
     try:
         try:
             json_path = aircraft_json_path()
         except ValueError as exc:
             print(f"Error: {exc}")
-            return
+            return 0
         try:
             type_table = load_type_table()
         except OSError as exc:
@@ -730,6 +737,8 @@ def monitor_network() -> None:
                 service(tracker, recorder, time.time(), on_finished)
                 continue
             if not data:
+                print("SBS stream closed.")
+                exit_code = 1
                 break
             buffer += data.decode("utf-8", errors="ignore")
 
@@ -744,14 +753,22 @@ def monitor_network() -> None:
                 _close_departed(session, recorder)
     except KeyboardInterrupt:
         print("\nMonitoring stopped by user.")
+        exit_code = 0
     except Exception as exc:
         print(f"Error in monitoring: {exc}")
+        exit_code = 1
     finally:
         recorder.shutdown()
         if sock is not None:
             sock.close()
         catalog.close()
+    return exit_code
+
+
+def main() -> int:
+    signal.signal(signal.SIGTERM, _sigterm_as_interrupt)
+    return monitor_network()
 
 
 if __name__ == "__main__":
-    monitor_network()
+    raise SystemExit(main())

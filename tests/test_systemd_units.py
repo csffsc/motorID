@@ -1,0 +1,93 @@
+"""Stdlib checks for the Pi user units. No systemd install required."""
+
+import os
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UNIT_DIR = os.path.join(ROOT, "deploy", "user")
+GEOFENCE = "motorid-geofence.service"
+REVIEW = "motorid-review-api.service"
+WORKDIR = "%h/Code/motorID"
+PYTHON = "%h/Code/motorID/.venv/bin/python"
+
+
+def parse_unit(text):
+    sections = {}
+    current = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+            sections.setdefault(current, {})
+            continue
+        if current is None or "=" not in line:
+            raise ValueError(f"invalid unit line: {raw}")
+        key, value = line.split("=", 1)
+        sections[current].setdefault(key.strip(), []).append(value.strip())
+    return sections
+
+
+def read_unit(name):
+    path = os.path.join(UNIT_DIR, name)
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+def load_unit(name):
+    return parse_unit(read_unit(name))
+
+
+class SystemdUnitTests(unittest.TestCase):
+    def test_only_the_two_long_running_programs_are_services(self):
+        names = sorted(os.listdir(UNIT_DIR))
+        self.assertEqual(names, [GEOFENCE, REVIEW])
+
+    def test_geofence_unit_records_from_usb_in_the_pi_checkout(self):
+        unit = load_unit(GEOFENCE)
+        service = unit["Service"]
+        self.assertEqual(service["WorkingDirectory"], [WORKDIR])
+        self.assertEqual(service["ExecStart"], [f"{PYTHON} geofence.py"])
+        self.assertIn("MOTORID_AUDIO_DEVICE=USB", service["Environment"])
+        self.assertEqual(service["Restart"], ["on-failure"])
+        self.assertEqual(unit["Install"]["WantedBy"], ["default.target"])
+        blob = read_unit(GEOFENCE)
+        self.assertNotIn("MOTORID_RECORD", blob)
+        self.assertNotIn("EnvironmentFile", blob)
+        self.assertNotIn("tailscale", blob.lower())
+        self.assertNotIn("User=", blob)
+
+    def test_review_api_stays_on_the_loopback_default(self):
+        unit = load_unit(REVIEW)
+        service = unit["Service"]
+        self.assertEqual(service["WorkingDirectory"], [WORKDIR])
+        self.assertEqual(service["ExecStart"], [f"{PYTHON} review_api.py"])
+        self.assertEqual(service["Restart"], ["on-failure"])
+        self.assertEqual(unit["Install"]["WantedBy"], ["default.target"])
+        blob = read_unit(REVIEW)
+        self.assertNotIn("--port", blob)
+        self.assertNotIn("--host", blob)
+        self.assertNotIn("8766", blob)
+        self.assertNotIn("0.0.0.0", blob)
+        self.assertNotIn("tailscale", blob.lower())
+        self.assertNotIn("EnvironmentFile", blob)
+        self.assertNotIn("MOTORID_RECORD", blob)
+
+    def test_install_instructions_cover_enable_start_and_stop(self):
+        path = os.path.join(ROOT, "installation_instructions.md")
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        for snippet in (
+            "deploy/user/motorid-geofence.service",
+            "deploy/user/motorid-review-api.service",
+            "loginctl enable-linger sdr",
+            "systemctl --user daemon-reload",
+            "systemctl --user enable --now motorid-geofence.service motorid-review-api.service",
+            "systemctl --user stop motorid-geofence.service motorid-review-api.service",
+            "systemctl --user start motorid-geofence.service motorid-review-api.service",
+            "systemctl --user status motorid-geofence.service motorid-review-api.service",
+            "MOTORID_AUDIO_DEVICE=USB",
+            "127.0.0.1:8765",
+        ):
+            self.assertIn(snippet, text)
