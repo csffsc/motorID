@@ -9,6 +9,7 @@ from catalog import (
     SCHEMA,
     Catalog,
     audio_fields_from_stdout,
+    recording_directory,
     resolve_db_path,
     wav_catalog_path,
 )
@@ -334,6 +335,74 @@ class CatalogSchemaTests(unittest.TestCase):
         self.assertNotEqual(first, second)
 
 
+class SeenBeforeTests(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.catalog = Catalog(os.path.join(self._dir.name, "motorid.sqlite"))
+
+    def tearDown(self):
+        self.catalog.close()
+        self._dir.cleanup()
+
+    def test_earlier_stable_hex_sets_count_and_previous_time(self):
+        first = self.catalog.open_take("ac90a8", "2026-09-22T03:00:00+00:00", 4.0, 10000)
+        second = self.catalog.open_take("AC90A8", "2026-09-22T04:00:00+00:00", 4.0, 10000)
+        third = self.catalog.open_take("ac90a8", "2026-09-22T05:00:00+00:00", 4.0, 10000)
+        other = self.catalog.open_take("a12ae4", "2026-09-22T06:00:00+00:00", 4.0, 10000)
+
+        earliest = self.catalog.review_row(first)
+        self.assertFalse(earliest["seen_before"])
+        self.assertEqual(earliest["prior_count"], 0)
+        self.assertIsNone(earliest["prior_started_at"])
+
+        middle = self.catalog.review_row(second)
+        self.assertTrue(middle["seen_before"])
+        self.assertEqual(middle["prior_count"], 1)
+        self.assertEqual(middle["prior_started_at"], "2026-09-22T03:00:00+00:00")
+
+        latest = self.catalog.review_row(third)
+        self.assertTrue(latest["seen_before"])
+        self.assertEqual(latest["prior_count"], 2)
+        self.assertEqual(latest["prior_started_at"], "2026-09-22T04:00:00+00:00")
+        self.assertEqual(self.catalog.take(third)["fence_radius_km"], 4.0)
+        self.assertEqual(self.catalog.take(third)["altitude_breach_ft"], 10000)
+        self.assertIsNone(self.catalog.take(third)["wav_path"])
+        self.assertIsNone(self.catalog.take(third)["audio_duration_s"])
+
+        listed = self.catalog.list_review_rows(1)
+        self.assertEqual(listed[0]["id"], other)
+        self.assertFalse(listed[0]["seen_before"])
+        limited = self.catalog.list_review_rows(2)
+        self.assertEqual(limited[1]["id"], third)
+        self.assertEqual(limited[1]["prior_count"], 2)
+        self.assertEqual(limited[1]["prior_started_at"], "2026-09-22T04:00:00+00:00")
+
+    def test_non_icao_and_unstable_hex_are_not_seen_before(self):
+        self.catalog.open_take("ac90a8", "2026-09-22T03:00:00+00:00", 4.0, 10000)
+        non_icao = self.catalog.open_take("ac90a8", "2026-09-22T04:00:00+00:00", 4.0, 10000)
+        self.catalog.upsert_derived(non_icao, {"addr_non_icao": 1})
+        stable = self.catalog.open_take("ac90a8", "2026-09-22T05:00:00+00:00", 4.0, 10000)
+        self.catalog.upsert_derived(stable, {"addr_non_icao": 0})
+
+        hidden = self.catalog.review_row(non_icao)
+        self.assertFalse(hidden["seen_before"])
+        self.assertEqual(hidden["prior_count"], 0)
+        self.assertIsNone(hidden["prior_started_at"])
+
+        visible = self.catalog.review_row(stable)
+        self.assertTrue(visible["seen_before"])
+        self.assertEqual(visible["prior_count"], 1)
+        self.assertEqual(visible["prior_started_at"], "2026-09-22T03:00:00+00:00")
+
+        for hex_code in ("not-a-hex", "~ac90a8", "abc12", "abcdefg"):
+            self.catalog.open_take(hex_code, "t1", 4.0, 10000)
+            again = self.catalog.open_take(hex_code, "t2", 4.0, 10000)
+            row = self.catalog.review_row(again)
+            self.assertFalse(row["seen_before"], hex_code)
+            self.assertEqual(row["prior_count"], 0, hex_code)
+            self.assertIsNone(row["prior_started_at"], hex_code)
+
+
 class AudioStdoutTests(unittest.TestCase):
     def test_relative_wav_path_mean_range_and_rate(self):
         stdout = (
@@ -352,6 +421,36 @@ class AudioStdoutTests(unittest.TestCase):
         printed = wav_catalog_path("/tmp/takes/recording_ac90a8_mean_1.000_range_2.000.wav")
         self.assertEqual(printed, "recording_ac90a8_mean_1.000_range_2.000.wav")
         self.assertFalse(os.path.isabs(printed))
+
+    def test_recording_directory_uses_ssd_when_writable(self):
+        with tempfile.TemporaryDirectory() as data, tempfile.TemporaryDirectory() as cwd:
+            self.assertEqual(recording_directory(cwd=cwd, data_dir=data), data)
+
+    def test_recording_directory_falls_back_when_missing_or_not_writable(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            missing = os.path.join(cwd, "missing")
+            self.assertEqual(recording_directory(cwd=cwd, data_dir=missing), cwd)
+            os.makedirs(missing)
+            os.chmod(missing, 0o555)
+            try:
+                self.assertEqual(recording_directory(cwd=cwd, data_dir=missing), cwd)
+            finally:
+                os.chmod(missing, 0o755)
+
+    def test_ssd_saved_path_stays_absolute_for_the_api(self):
+        with tempfile.TemporaryDirectory() as data:
+            name = "recording_ac90a8_mean_1.000_range_2.000.wav"
+            printed = os.path.join(data, name)
+            with mock.patch("catalog.DATA_RECORDING_DIR", data):
+                stored = wav_catalog_path(printed)
+                fields = audio_fields_from_stdout(
+                    f"Recording stopped and saved to {printed}\n",
+                    "USB",
+                    90,
+                )
+            self.assertEqual(stored, os.path.abspath(printed))
+            self.assertEqual(fields["wav_path"], os.path.abspath(printed))
+            self.assertTrue(os.path.isabs(fields["wav_path"]))
 
 
 if __name__ == "__main__":

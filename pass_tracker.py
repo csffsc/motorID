@@ -12,8 +12,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Never
 
-FENCE_CENTER_LAT = 42.52862
-FENCE_CENTER_LON = -71.34803
+from site_config import CENTER_LAT as FENCE_CENTER_LAT
+from site_config import CENTER_LON as FENCE_CENTER_LON
 TRACK_RADIUS_KM = 8.8
 RECORD_CPA_MAX_KM = 4.0
 ALTITUDE_BREACH_FT = 7500

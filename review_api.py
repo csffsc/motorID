@@ -16,12 +16,13 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from catalog import Catalog, resolve_db_path
+from catalog import DATA_RECORDING_DIR, Catalog, resolve_db_path
 from console_tracks import (
+    Pcm16Wav,
     backfill_closest_metrics,
     layer_list,
+    overview_tracks,
     track_payload,
-    transcode_wav_to_pcm16,
 )
 from nasr_airways import airways_in_box, nasr_directory
 
@@ -30,6 +31,7 @@ DEFAULT_PORT = 8765
 DEFAULT_TIME_ZONE = "America/New_York"
 VERDICTS = frozenset({"good", "bad", "unsure"})
 _MAX_BODY = 65536
+_MAX_TRACK_IDS = 100
 CONSOLE_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "console", "index.html")
 
 
@@ -51,12 +53,14 @@ def resolve_time_zone(environ=None) -> str:
 
 
 def resolve_wav(catalog_dir: str, wav_path) -> str:
-    """Resolve a stored wav_path under catalog_dir, or refuse it."""
+    """Resolve a stored wav_path under catalog_dir, or under the SSD directory."""
     if wav_path is None:
         raise WavPathError(404)
     text = str(wav_path).strip()
-    if not text or os.path.isabs(text):
-        raise WavPathError(404 if not text else 403)
+    if not text:
+        raise WavPathError(404)
+    if os.path.isabs(text):
+        return _resolve_data_wav(text)
     parts = text.replace("\\", "/").split("/")
     if any(part == ".." for part in parts):
         raise WavPathError(403)
@@ -64,6 +68,25 @@ def resolve_wav(catalog_dir: str, wav_path) -> str:
     candidate = os.path.realpath(os.path.join(root, *parts))
     try:
         inside = os.path.commonpath([root, candidate]) == root
+    except ValueError:
+        inside = False
+    if not inside:
+        raise WavPathError(403)
+    if not os.path.isfile(candidate):
+        raise WavPathError(404)
+    return candidate
+
+
+def _resolve_data_wav(text: str) -> str:
+    parts = text.replace("\\", "/").split("/")
+    if any(part == ".." for part in parts):
+        raise WavPathError(403)
+    root = os.path.realpath(DATA_RECORDING_DIR)
+    if not os.path.isdir(root):
+        raise WavPathError(403)
+    candidate = os.path.realpath(text)
+    try:
+        inside = os.path.commonpath([root, candidate]) == root and candidate != root
     except ValueError:
         inside = False
     if not inside:
@@ -120,6 +143,9 @@ def _summary(row: dict) -> dict:
         "engine_horsepower": row["engine_horsepower"],
         "registry_hit": bool(row["registry_hit"]),
         "verdict": row["verdict"],
+        "seen_before": bool(row.get("seen_before")),
+        "prior_count": int(row.get("prior_count") or 0),
+        "prior_started_at": row.get("prior_started_at"),
     }
 
 
@@ -144,6 +170,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
         parts, query = _split(self.path)
         if not parts:
             self._page()
+            return
+        if parts == ["tracks"]:
+            self._tracks(query)
             return
         if parts == ["layers"]:
             self._layers(query)
@@ -274,6 +303,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
         self._json(200, payload)
 
+    def _tracks(self, query) -> None:
+        ids = _track_ids(query)
+        if ids is None:
+            self._json(400, {"error": "ids must be 1 to 100 positive integers"})
+            return
+        self._json(200, overview_tracks(self.catalog, ids))
+
     def _track(self, take_id: int) -> None:
         payload = track_payload(self.catalog, take_id)
         if payload is None:
@@ -340,11 +376,23 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if path is None:
             return
         try:
-            body = transcode_wav_to_pcm16(path)
+            stream = Pcm16Wav(path)
         except (wave.Error, EOFError):
             self._json(500, {"error": "audio not playable"})
             return
-        self._bytes(200, body, "audio/wav")
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(stream.content_length))
+            self.end_headers()
+            for chunk in stream:
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except (wave.Error, EOFError):
+            return
+        finally:
+            stream.close()
 
     def _read_json(self):
         raw_length = self.headers.get("Content-Length")
@@ -388,6 +436,27 @@ def _take_id(text: str):
     if not text.isdigit():
         return None
     return int(text)
+
+
+def _track_ids(query):
+    raw_values = query.get("ids")
+    if not raw_values:
+        return None
+    text = str(raw_values[0]).strip()
+    if not text:
+        return None
+    parts = [part.strip() for part in text.split(",")]
+    if not parts or len(parts) > _MAX_TRACK_IDS:
+        return None
+    ids = []
+    for part in parts:
+        if not part.isdigit():
+            return None
+        take_id = int(part)
+        if take_id < 1:
+            return None
+        ids.append(take_id)
+    return ids
 
 
 def _query_take_id(query):

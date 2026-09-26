@@ -1,4 +1,6 @@
+import os
 import sys
+import tempfile
 import unittest
 from io import StringIO
 from unittest.mock import MagicMock, patch
@@ -92,6 +94,48 @@ class AudiorecordMainWiringTests(unittest.TestCase):
         self.assertEqual(constructed.get("device"), 1)
         self.assertEqual(constructed.get("fs"), USB_FALLBACK_SAMPLERATE)
         self.assertNotEqual(constructed.get("fs"), PREFERRED_SAMPLERATE)
+
+    def test_relative_filename_uses_writable_ssd_directory(self):
+        constructed = {}
+
+        class SpyRecorder(audiorecord_cmd.ContinuousRecorder):
+            def __init__(self, *args, **kwargs):
+                constructed["filename"] = kwargs.get("filename")
+                super().__init__(*args, **kwargs)
+
+            def start_recording(self):
+                return None
+
+            def stop_recording(self):
+                return None
+
+        argv = ["audiorecord_cmd.py", "--duration", "1", "--filename", "recording.wav"]
+        with tempfile.TemporaryDirectory() as data, tempfile.TemporaryDirectory() as cwd:
+            with patch("catalog.DATA_RECORDING_DIR", data), patch(
+                "catalog.os.getcwd", return_value=cwd
+            ), patch.object(
+                audiorecord_cmd, "ContinuousRecorder", SpyRecorder
+            ), patch.object(sys, "argv", argv), patch.object(
+                audiorecord_cmd.time, "sleep"
+            ), patch("sys.stdout", StringIO()):
+                audiorecord_cmd.main()
+            self.assertEqual(constructed["filename"], os.path.join(data, "recording.wav"))
+
+            blocked = os.path.join(cwd, "blocked")
+            os.mkdir(blocked)
+            os.chmod(blocked, 0o555)
+            try:
+                with patch("catalog.DATA_RECORDING_DIR", blocked), patch(
+                    "catalog.os.getcwd", return_value=cwd
+                ), patch.object(
+                    audiorecord_cmd, "ContinuousRecorder", SpyRecorder
+                ), patch.object(sys, "argv", argv), patch.object(
+                    audiorecord_cmd.time, "sleep"
+                ), patch("sys.stdout", StringIO()):
+                    audiorecord_cmd.main()
+            finally:
+                os.chmod(blocked, 0o755)
+            self.assertEqual(constructed["filename"], os.path.join(cwd, "recording.wav"))
 
     def test_record_passes_device_and_rate_to_portaudio(self):
         rec_kwargs = {}

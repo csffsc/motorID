@@ -1,3 +1,4 @@
+import os
 import sounddevice as sd
 import wave
 import numpy as np
@@ -15,6 +16,7 @@ from audio_device import (
     resolve_input_device_index,
     resolve_samplerate,
 )
+from catalog import recording_directory
 
 CHUNK_SECONDS = 1.0
 
@@ -257,10 +259,14 @@ def main():
         device_name = devices[index].get("name") or f"device {index}"
         device_label = str(index)
     print(f"Using input device {device_label} ({device_name}) at {fs} Hz")
-    
+
+    filename = args.filename
+    if not os.path.isabs(filename):
+        filename = os.path.join(recording_directory(), filename)
+
     # Create recorder instance
     recorder = ContinuousRecorder(
-        filename=args.filename,
+        filename=filename,
         duration=args.duration,
         fs=fs,
         icao=args.icao,
