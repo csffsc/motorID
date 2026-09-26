@@ -61,17 +61,22 @@
     border-bottom: 1px solid var(--line);
   }
   #take-count { color: var(--muted); font-size: 16px; }
-  #open-filter {
+  #open-filter, #path-filter {
     border: 1px solid var(--line);
     background: #fff;
     padding: 4px 10px;
     cursor: pointer;
   }
-  #open-filter[data-active="true"] { background: #1c1915; color: #fffdf8; }
+  #open-filter[data-active="true"], #path-filter[data-active="true"] { background: #1c1915; color: #fffdf8; }
+  #path-filter { position: absolute; top: 10px; right: 10px; }
   #takes { list-style: none; margin: 0; padding: 0; overflow: auto; }
+  #takes li.take-row { display: flex; align-items: stretch; }
+  #takes .plot-path { flex: none; width: 18px; height: 18px; margin: 14px 0 0 10px; }
   #takes .empty { padding: 12px; color: var(--muted); }
   #takes button {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
+    width: auto;
     text-align: left;
     border: 0;
     border-bottom: 1px solid var(--line);
@@ -96,7 +101,8 @@
     border-radius: 3px;
   }
   #takes .take-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  #takes .wav-badge {
+  #takes .take-badges { display: flex; gap: 4px; margin-left: auto; flex: none; }
+  #takes .wav-badge, #takes .seen-badge {
     flex: none;
     font-size: 14px;
     letter-spacing: 0.04em;
@@ -105,7 +111,63 @@
     border-radius: 999px;
     color: var(--muted);
   }
+  #takes .seen-badge { border-color: var(--fence); color: var(--fence); }
+  #detail-seen:empty { display: none; }
+  #detail-seen { color: var(--fence); font-weight: 650; }
   #stage { display: grid; grid-template-rows: auto 1fr auto; min-width: 0; min-height: 0; }
+  #chart { position: relative; min-width: 0; min-height: 0; }
+  #path-band {
+    position: absolute;
+    z-index: 1;
+    top: 0;
+    left: 0;
+    right: 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    background: rgba(255, 253, 248, 0.94);
+    border-bottom: 3px solid var(--line);
+    padding-right: 84px;
+  }
+  #path-band[hidden] { display: none; }
+  .path-division {
+    min-width: 0;
+    padding: 8px 14px 10px;
+    border-left: 1px solid var(--line);
+  }
+  .path-division:first-child { border-left: 0; }
+  .path-label {
+    display: block;
+    color: var(--muted);
+    font-size: 13px;
+    letter-spacing: 0.04em;
+  }
+  .path-numbers {
+    display: block;
+    font-size: 28px;
+    font-weight: 650;
+    line-height: 1.15;
+  }
+  .path-numbers span {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .path-numbers small {
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  #path-band .when-row { margin-top: 8px; }
+  #path-band label.stack { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+  #path-band input {
+    width: 100%;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: inherit;
+    font-size: 16px;
+    padding: 4px 6px;
+  }
   #toolbar {
     display: flex;
     flex-wrap: wrap;
@@ -135,20 +197,54 @@
     font-size: 16px;
   }
   label { display: flex; gap: 6px; align-items: center; }
-  button.verdict, audio { margin-top: 8px; }
-  .verdict-row { display: flex; gap: 6px; }
-  button.verdict {
-    border: 1px solid var(--line);
-    background: #fff;
-    padding: 6px 10px;
-    cursor: pointer;
+  #player-box { margin-top: 8px; }
+  #player-box[hidden] { display: none; }
+  #player { display: none; }
+  #player-bar {
+    display: grid;
+    grid-template-columns: 72px 1fr auto;
+    gap: 8px;
+    align-items: center;
   }
-  button.verdict[aria-pressed="true"] { background: #1c1915; color: #fffdf8; }
+  #player-toggle {
+    border: 0;
+    background: #1d4e89;
+    color: #fffdf8;
+    padding: 10px 0;
+    cursor: pointer;
+    font-size: 16px;
+  }
+  #player-seek { width: 100%; accent-color: #1d4e89; }
+  #player-time { color: var(--muted); font-size: 14px; }
+  .verdict-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-top: 8px; }
+  button.verdict {
+    width: 100%;
+    border: 0;
+    color: #fffdf8;
+    padding: 10px 0;
+    cursor: pointer;
+    font-size: 16px;
+  }
+  button.verdict[data-verdict="good"] { background: #166534; }
+  button.verdict[data-verdict="bad"] { background: #991b1b; }
+  button.verdict[data-verdict="unsure"] { background: #a16207; }
+  button.verdict[aria-pressed="true"] { outline: 3px solid var(--ink); outline-offset: -3px; }
   #detail h2 { margin: 0 0 8px; font-size: 22px; }
   #detail p { margin: 4px 0; font-size: 18px; }
   #detail-stcs p { margin: 4px 0; }
-  audio { width: 100%; }
-  #download-wav { margin-top: 8px; }
+  #download-wav {
+    display: block;
+    width: 100%;
+    margin-top: 8px;
+    box-sizing: border-box;
+    background: #1c1915;
+    color: #fffdf8;
+    text-align: center;
+    text-decoration: none;
+    padding: 10px 0;
+    font-size: 16px;
+  }
+  #download-wav[hidden] { display: none; }
   #filter-dialog {
     width: min(640px, calc(100vw - 32px));
     max-height: min(860px, calc(100vh - 32px));
@@ -234,15 +330,60 @@
       </fieldset>
       <label><input type="checkbox" id="show-filtered-lines"> Filtered flights</label>
     </div>
+    <div id="chart">
+    <div id="path-band" hidden>
+      <div class="path-division">
+        <span class="path-label">Time</span>
+        <span class="path-numbers" id="path-time"></span>
+        <div class="when-row">
+          <label class="stack">From <input id="filter-path-from" form="filter-form" type="date"></label>
+          <label class="stack">To <input id="filter-path-to" form="filter-form" type="date"></label>
+        </div>
+      </div>
+      <div class="path-division">
+        <span class="path-label">Elevation</span>
+        <span class="path-numbers" id="path-elevation"></span>
+        <div class="when-row">
+          <label class="stack">At least (ft)
+            <input id="filter-path-elevation-min" form="filter-form" type="number" min="0" step="any">
+          </label>
+          <label class="stack">At most (ft)
+            <input id="filter-path-elevation-max" form="filter-form" type="number" min="0" step="any">
+          </label>
+        </div>
+      </div>
+      <div class="path-division">
+        <span class="path-label">Position</span>
+        <span class="path-numbers" id="path-position"></span>
+        <div class="when-row">
+          <label class="stack">Distance at least (km)
+            <input id="filter-distance-min" form="filter-form" type="number" min="0" step="any">
+          </label>
+          <label class="stack">Distance at most (km)
+            <input id="filter-distance-max" form="filter-form" type="number" min="0" step="any">
+          </label>
+        </div>
+      </div>
+      <button type="button" id="path-filter">Filter</button>
+    </div>
     <canvas id="map"></canvas>
+    </div>
     <p id="credit"></p>
   </div>
   <section id="detail">
     <h2 id="detail-title">No take selected</h2>
     <p id="detail-meta"></p>
+    <p id="detail-seen"></p>
     <p id="detail-flight"></p>
     <div id="detail-stcs"></div>
-    <audio id="player" controls></audio>
+    <div id="player-box" hidden>
+      <audio id="player" preload="metadata"></audio>
+      <div id="player-bar">
+        <button type="button" id="player-toggle" aria-label="Play">Play</button>
+        <input id="player-seek" type="range" min="0" max="0" step="0.1" value="0" aria-label="Position">
+        <span id="player-time">0:00 / 0:00</span>
+      </div>
+    </div>
     <a id="download-wav" download hidden>Download WAV</a>
     <div class="verdict-row">
       <button class="verdict" type="button" data-verdict="good">Good</button>
@@ -321,14 +462,6 @@
       <fieldset>
         <legend>Closest approach</legend>
         <div class="when-row">
-          <label class="stack">Distance at least (km)
-            <input id="filter-distance-min" type="number" min="0" step="any">
-          </label>
-          <label class="stack">Distance at most (km)
-            <input id="filter-distance-max" type="number" min="0" step="any">
-          </label>
-        </div>
-        <div class="when-row">
           <label class="stack">Elevation at least (ft)
             <input id="filter-elevation-min" type="number" min="0" step="any">
           </label>
@@ -381,6 +514,11 @@ state.showFilteredLines = false;
 state.takeSort = "newest";
 state.overviewTracks = [];
 state.overviewGeneration = 0;
+state.checkedIds = [];
+state.checkedTracks = [];
+state.checkedGeneration = 0;
+state.rollups = {};
+state.rollupGeneration = 0;
 
 const canvas = document.getElementById("map");
 const tip = document.getElementById("tip");
@@ -405,6 +543,15 @@ async function getJson(path) {
 function takeLabel(row) {
   const type = [row.manufacturer, row.model, row.icao_type].filter(Boolean).join(" ");
   return type || row.icao24;
+}
+
+function seenBeforeLabel(row) {
+  const count = Number(row && row.prior_count);
+  if (!row || !row.seen_before || !Number.isFinite(count) || count < 1) return "";
+  const prior = count === 1 ? "1 prior take" : count + " prior takes";
+  let text = "Seen before · " + prior;
+  if (row.prior_started_at) text += " · previous " + formatTakeTime(row.prior_started_at);
+  return text;
 }
 
 function formatTakeTime(value) {
@@ -476,8 +623,19 @@ function readFilter() {
     distanceMin: document.getElementById("filter-distance-min").value,
     distanceMax: document.getElementById("filter-distance-max").value,
     elevationMin: document.getElementById("filter-elevation-min").value,
-    elevationMax: document.getElementById("filter-elevation-max").value
+    elevationMax: document.getElementById("filter-elevation-max").value,
+    pathFrom: document.getElementById("filter-path-from").value,
+    pathTo: document.getElementById("filter-path-to").value,
+    pathElevationMin: document.getElementById("filter-path-elevation-min").value,
+    pathElevationMax: document.getElementById("filter-path-elevation-max").value
   };
+}
+
+function pathBoundsActive(filter) {
+  return Boolean(
+    filter.pathFrom || filter.pathTo
+    || filter.pathElevationMin !== "" || filter.pathElevationMax !== ""
+  );
 }
 
 function filterActive(filter) {
@@ -492,6 +650,7 @@ function filterActive(filter) {
   if (filter.lookup !== "any") return true;
   if (filter.distanceMin !== "" || filter.distanceMax !== "") return true;
   if (filter.elevationMin !== "" || filter.elevationMax !== "") return true;
+  if (pathBoundsActive(filter)) return true;
   return false;
 }
 
@@ -540,6 +699,29 @@ function matchesFilter(row, filter) {
     filter.elevationMin,
     filter.elevationMax
   )) return false;
+  if (!matchesPath(row, filter)) return false;
+  return true;
+}
+
+function rangesOverlap(start, end, minimum, maximum) {
+  if (minimum === "" && maximum === "") return true;
+  if (start == null || end == null || start === "" || end === "") return false;
+  if (minimum !== "" && end < minimum) return false;
+  if (maximum !== "" && start > maximum) return false;
+  return true;
+}
+
+function matchesPath(row, filter) {
+  if (!pathBoundsActive(filter)) return true;
+  if (!Object.hasOwn(state.rollups, row.id)) return true;
+  const rollup = state.rollups[row.id];
+  if (!rollup) return false;
+  const time = rollup.time || {};
+  const started = localDateKey(time.start);
+  const ended = localDateKey(time.end);
+  if (!rangesOverlap(started, ended, filter.pathFrom, filter.pathTo)) return false;
+  const elevation = rollup.elevation || {};
+  if (!rangesOverlap(elevation.min_ft, elevation.max_ft, filter.pathElevationMin, filter.pathElevationMax)) return false;
   return true;
 }
 
@@ -629,7 +811,8 @@ function validateRange(minimumInput, maximumInput) {
 function validateMetricRanges() {
   const pairs = [
     ["filter-distance-min", "filter-distance-max"],
-    ["filter-elevation-min", "filter-elevation-max"]
+    ["filter-elevation-min", "filter-elevation-max"],
+    ["filter-path-elevation-min", "filter-path-elevation-max"]
   ];
   return pairs.every(([minimumId, maximumId]) => validateRange(
     document.getElementById(minimumId),
@@ -649,9 +832,12 @@ function applyFilterDraft() {
   const total = state.takeTotal || state.takes.length;
   document.getElementById("filter-count").textContent = shown + " of " + total + " match";
   const button = document.getElementById("open-filter");
+  const pathButton = document.getElementById("path-filter");
   const active = filterActive(state.appliedFilter);
   button.dataset.active = active ? "true" : "false";
   button.textContent = active ? "Filtered" : "Filter";
+  pathButton.dataset.active = button.dataset.active;
+  pathButton.textContent = button.textContent;
   const status = document.getElementById("status");
   if (status.textContent !== "Loading chart" && status.textContent !== "Chart tile failed") {
     status.textContent = takesStatus();
@@ -680,9 +866,75 @@ async function loadOverviewTracks() {
   draw();
 }
 
+async function loadCheckedTracks() {
+  const generation = ++state.checkedGeneration;
+  const ids = state.checkedIds.slice();
+  if (!ids.length) {
+    state.checkedTracks = [];
+    draw();
+    return;
+  }
+  const collected = [];
+  for (let start = 0; start < ids.length; start += 100) {
+    const chunk = ids.slice(start, start + 100).join(",");
+    const payload = await getJson("/tracks?ids=" + chunk);
+    if (generation !== state.checkedGeneration) return;
+    collected.push(...(payload.tracks || []));
+  }
+  if (generation !== state.checkedGeneration) return;
+  state.checkedTracks = collected;
+  draw();
+}
+
+function setChecked(id, on) {
+  const ids = state.checkedIds.filter((item) => item !== id);
+  if (on) ids.push(id);
+  state.checkedIds = ids;
+  loadCheckedTracks();
+}
+
+function syncPlottedToFilter() {
+  const ids = new Set(visibleTakes().map((row) => row.id));
+  state.checkedIds = state.checkedIds.filter((id) => ids.has(id));
+  state.checkedTracks = state.checkedTracks.filter((row) => ids.has(row.take_id));
+  state.overviewTracks = state.overviewTracks.filter((row) => ids.has(row.take_id));
+}
+
 function onFilterInput() {
   applyFilterDraft();
+  syncPlottedToFilter();
   renderTakes();
+  draw();
+  if (state.showFilteredLines) loadOverviewTracks();
+  ensurePathRollups();
+}
+
+async function ensurePathRollups() {
+  const generation = ++state.rollupGeneration;
+  const filter = state.appliedFilter;
+  if (!filter || !pathBoundsActive(filter)) return;
+  const pending = state.takes.filter((row) => {
+    return matchesFilter(row, filter) && !Object.hasOwn(state.rollups, row.id);
+  });
+  if (!pending.length) return;
+  for (let start = 0; start < pending.length; start += 100) {
+    const ids = pending.slice(start, start + 100).map((row) => row.id).join(",");
+    const payload = await getJson("/tracks?ids=" + ids);
+    if (generation !== state.rollupGeneration) return;
+    const seen = new Set();
+    for (const track of payload.tracks || []) {
+      state.rollups[track.take_id] = track.rollup || null;
+      seen.add(track.take_id);
+    }
+    for (const row of pending.slice(start, start + 100)) {
+      if (!seen.has(row.id)) state.rollups[row.id] = null;
+    }
+  }
+  if (generation !== state.rollupGeneration) return;
+  applyFilterDraft();
+  syncPlottedToFilter();
+  renderTakes();
+  draw();
   if (state.showFilteredLines) loadOverviewTracks();
 }
 
@@ -710,6 +962,14 @@ function renderTakes() {
       previousGroup = label;
     }
     const item = document.createElement("li");
+    item.className = "take-row";
+    const plot = document.createElement("input");
+    plot.type = "checkbox";
+    plot.className = "plot-path";
+    plot.checked = state.checkedIds.indexOf(row.id) !== -1;
+    plot.setAttribute("aria-label", "Plot " + row.icao24);
+    plot.addEventListener("click", (event) => event.stopPropagation());
+    plot.addEventListener("change", () => setChecked(row.id, plot.checked));
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.id = String(row.id);
@@ -722,19 +982,32 @@ function renderTakes() {
     const title = document.createElement("strong");
     title.textContent = row.icao24 + " · " + takeLabel(row);
     heading.append(swatch, title);
+    const seen = seenBeforeLabel(row);
+    const badges = document.createElement("span");
+    badges.className = "take-badges";
+    if (seen) {
+      const badge = document.createElement("span");
+      badge.className = "seen-badge";
+      badge.textContent = "Seen " + Number(row.prior_count);
+      badge.setAttribute("aria-label", seen);
+      badges.append(badge);
+    }
     if (row.wav_path) {
       const badge = document.createElement("span");
       badge.className = "wav-badge";
       badge.textContent = "WAV";
       badge.setAttribute("aria-label", "Audio file available");
-      heading.append(badge);
+      badges.append(badge);
     }
+    if (badges.childNodes.length) heading.append(badges);
     const meta = document.createElement("small");
-    meta.textContent = formatTakeTime(row.started_at)
-      + (row.verdict ? " · " + row.verdict : "");
+    const metaBits = [formatTakeTime(row.started_at)];
+    if (row.verdict) metaBits.push(row.verdict);
+    if (seen && row.prior_started_at) metaBits.push("previous " + formatTakeTime(row.prior_started_at));
+    meta.textContent = metaBits.join(" · ");
     button.append(heading, meta);
     button.addEventListener("click", () => selectTake(row.id));
-    item.append(button);
+    item.append(plot, button);
     list.append(item);
   }
 }
@@ -763,10 +1036,12 @@ function renderDetail() {
   const detail = state.detail;
   const title = document.getElementById("detail-title");
   const meta = document.getElementById("detail-meta");
+  const seen = document.getElementById("detail-seen");
   const flightLine = document.getElementById("detail-flight");
   const stcs = document.getElementById("detail-stcs");
   const note = document.getElementById("detail-note");
   const player = document.getElementById("player");
+  const playerBox = document.getElementById("player-box");
   const download = document.getElementById("download-wav");
   stcs.replaceChildren();
   const card = document.getElementById("detail");
@@ -774,11 +1049,14 @@ function renderDetail() {
     card.style.borderLeftColor = "";
     title.textContent = "No take selected";
     meta.textContent = "";
+    seen.textContent = "";
     flightLine.textContent = "";
     note.textContent = "";
     player.removeAttribute("src");
+    playerBox.hidden = true;
     download.hidden = true;
     download.removeAttribute("href");
+    renderPathBand();
     return;
   }
   card.style.borderLeftColor = flightColor(detail.id);
@@ -792,6 +1070,7 @@ function renderDetail() {
     formatTakeTime(detail.started_at)
   ].filter(Boolean);
   meta.textContent = bits.join(" · ");
+  seen.textContent = seenBeforeLabel(detail);
   const track = state.track;
   const flight = track && track.flight;
   const characteristics = [];
@@ -816,16 +1095,80 @@ function renderDetail() {
   note.textContent = detail.note || "";
   if (detail.wav_path) {
     player.src = "/takes/" + detail.id + "/play";
+    playerBox.hidden = false;
     download.href = "/takes/" + detail.id + "/audio";
     download.hidden = false;
   } else {
     player.removeAttribute("src");
     player.load();
+    playerBox.hidden = true;
     download.hidden = true;
     download.removeAttribute("href");
   }
   for (const button of document.querySelectorAll(".verdict")) {
     button.setAttribute("aria-pressed", button.dataset.verdict === detail.verdict ? "true" : "false");
+  }
+  renderPathBand();
+}
+
+function formatLatLon(point) {
+  if (!point || point.lat == null || point.lon == null) return "";
+  return Number(point.lat).toFixed(4) + ", " + Number(point.lon).toFixed(4);
+}
+
+function renderPathBand() {
+  const band = document.getElementById("path-band");
+  const rollup = state.track && state.track.rollup;
+  const detail = state.detail;
+  if (!detail || !rollup) {
+    band.hidden = true;
+    band.style.borderBottomColor = "";
+    return;
+  }
+  band.hidden = false;
+  band.style.borderBottomColor = flightColor(detail.id);
+  const time = rollup.time || {};
+  const elevation = rollup.elevation || {};
+  fillNumbers("path-time", [pathLengthClock(time.start, time.end)]);
+  fillLabeled("path-elevation", [
+    { label: "Min", value: elevation.min_ft },
+    { label: "Median", value: elevation.median_ft },
+    { label: "Max", value: elevation.max_ft }
+  ]);
+  const distance = detail.closest_distance_km;
+  fillNumbers("path-position", [
+    distance == null ? "" : Number(distance).toFixed(1) + " km"
+  ]);
+}
+
+function pathLengthClock(start, end) {
+  const started = Date.parse(String(start || ""));
+  const ended = Date.parse(String(end || ""));
+  if (Number.isNaN(started) || Number.isNaN(ended)) return "";
+  return formatClock((ended - started) / 1000);
+}
+
+function fillLabeled(id, rows) {
+  const node = document.getElementById(id);
+  node.replaceChildren();
+  for (const row of rows) {
+    if (row.value == null) continue;
+    const line = document.createElement("span");
+    const label = document.createElement("small");
+    label.textContent = row.label;
+    line.append(label, document.createTextNode(" " + row.value + " ft"));
+    node.append(line);
+  }
+}
+
+function fillNumbers(id, lines) {
+  const node = document.getElementById(id);
+  node.replaceChildren();
+  for (const line of lines) {
+    if (!line) continue;
+    const row = document.createElement("span");
+    row.textContent = line;
+    node.append(row);
   }
 }
 
@@ -891,6 +1234,17 @@ function trackBox() {
       for (const line of row.lines || []) {
         for (const point of line) points.push(point);
       }
+    }
+  }
+  for (const row of state.checkedTracks) {
+    for (const line of row.lines || []) {
+      for (const point of line) points.push(point);
+    }
+  }
+  const flight = state.track && state.track.flight;
+  if (flight) {
+    for (const line of flight.lines || []) {
+      for (const point of line) points.push(point);
     }
   }
   if (state.track) {
@@ -1052,7 +1406,7 @@ function paint() {
   const box = trackBox();
   const credit = document.getElementById("credit");
   const status = document.getElementById("status");
-  if (!box || !state.track) {
+  if (!box) {
     credit.textContent = "";
     return;
   }
@@ -1079,6 +1433,8 @@ function paint() {
   if (state.showSnapshot) drawSnapshot(ctx, project);
   if (state.showFilteredLines) drawFilteredLines(ctx, project);
   else if (state.showTrack) drawTrack(ctx, project);
+  drawCheckedLines(ctx, project);
+  drawSelectedFlight(ctx, project);
 }
 
 function makeProjector(box, width, height) {
@@ -1176,18 +1532,36 @@ function strokePath(ctx, project, points, indexes, color, width) {
   ctx.stroke();
 }
 
-function drawFilteredLines(ctx, project) {
-  for (const row of state.overviewTracks) {
-    if (row.take_id !== state.selected) strokeFlightLine(ctx, project, row, false);
-  }
-  for (const row of state.overviewTracks) {
-    if (row.take_id === state.selected) strokeFlightLine(ctx, project, row, true);
+function drawCheckedLines(ctx, project) {
+  for (const row of state.checkedTracks) {
+    if (row.take_id !== state.selected) strokeFlightLine(ctx, project, row);
   }
 }
 
-function strokeFlightLine(ctx, project, row, selected) {
+function drawFilteredLines(ctx, project) {
+  for (const row of state.overviewTracks) {
+    if (row.take_id !== state.selected) strokeFlightLine(ctx, project, row);
+  }
+}
+
+function flightHasLine(flight) {
+  return (flight && flight.lines || []).some((line) => line && line.length >= 2);
+}
+
+function drawSelectedFlight(ctx, project) {
+  const visible = visibleTakes().some((row) => row.id === state.selected);
+  if (!visible) return;
+  const flight = state.track && state.track.flight;
+  if (flightHasLine(flight)) {
+    strokeFlightLine(ctx, project, { take_id: state.track.take_id, lines: flight.lines });
+    return;
+  }
+  if (state.showFilteredLines && state.showTrack) drawTrack(ctx, project);
+}
+
+function strokeFlightLine(ctx, project, row) {
   const color = flightColor(row.take_id);
-  const width = selected ? 3.5 : 2;
+  const width = 3.5;
   for (const line of row.lines || []) {
     if (!line || line.length < 2) continue;
     ctx.beginPath();
@@ -1303,10 +1677,7 @@ function drawAirways(ctx, project) {
   }
 }
 
-function hover(event) {
-  const rect = canvas.getBoundingClientRect();
-  const x = event.clientX - rect.left;
-  const y = event.clientY - rect.top;
+function hitAt(x, y) {
   let found = null;
   for (const hit of state.hits) {
     if (hit.kind === "point") {
@@ -1317,6 +1688,14 @@ function hover(event) {
       found = hit;
     }
   }
+  return found;
+}
+
+function hover(event) {
+  const rect = canvas.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  const found = hitAt(x, y);
   if (!found) {
     tip.hidden = true;
     return;
@@ -1423,11 +1802,15 @@ document.querySelectorAll(".verdict").forEach((button) => {
 });
 
 canvas.addEventListener("pointerdown", (event) => {
-  state.drag = { x: event.clientX, y: event.clientY, panX: state.panX, panY: state.panY };
+  const rect = canvas.getBoundingClientRect();
+  const hit = hitAt(event.clientX - rect.left, event.clientY - rect.top);
+  state.drag = { x: event.clientX, y: event.clientY, panX: state.panX, panY: state.panY, hit };
   canvas.setPointerCapture(event.pointerId);
 });
 canvas.addEventListener("pointermove", (event) => {
   if (state.drag) {
+    const moved = Math.hypot(event.clientX - state.drag.x, event.clientY - state.drag.y);
+    if (moved < 8) return;
     state.panX = state.drag.panX + (event.clientX - state.drag.x);
     state.panY = state.drag.panY + (event.clientY - state.drag.y);
     draw();
@@ -1439,17 +1822,9 @@ canvas.addEventListener("pointermove", (event) => {
 canvas.addEventListener("pointerup", (event) => {
   const drag = state.drag;
   state.drag = null;
-  if (!drag || !state.showFilteredLines) return;
+  if (!drag) return;
   const moved = Math.hypot(event.clientX - drag.x, event.clientY - drag.y);
-  if (!(moved < 5)) return;
-  const rect = canvas.getBoundingClientRect();
-  const x = event.clientX - rect.left;
-  const y = event.clientY - rect.top;
-  let found = null;
-  for (const hit of state.hits) {
-    if (hit.kind === "flight" && distanceToSegment(x, y, hit.a, hit.b) < 8) found = hit;
-  }
-  if (found) selectTake(found.take_id);
+  if (moved < 8 && drag.hit && drag.hit.kind === "flight") selectTake(drag.hit.take_id);
 });
 canvas.addEventListener("wheel", (event) => {
   event.preventDefault();
@@ -1466,13 +1841,55 @@ canvas.addEventListener("wheel", (event) => {
 }, { passive: false });
 window.addEventListener("resize", draw);
 
-document.getElementById("open-filter").addEventListener("click", () => {
+function openFilterDialog() {
   renderTypeChips();
   onFilterInput();
   document.getElementById("filter-dialog").showModal();
   document.getElementById("filter-q").focus();
+}
+document.getElementById("open-filter").addEventListener("click", openFilterDialog);
+document.getElementById("path-filter").addEventListener("click", openFilterDialog);
+const player = document.getElementById("player");
+const playerToggle = document.getElementById("player-toggle");
+const playerSeek = document.getElementById("player-seek");
+const playerTime = document.getElementById("player-time");
+let playerSeeking = false;
+
+function formatPlayerTime(seconds) {
+  if (!Number.isFinite(seconds)) return "0:00";
+  const total = Math.max(0, Math.round(seconds));
+  return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0");
+}
+
+function paintPlayer() {
+  const duration = Number.isFinite(player.duration) ? player.duration : 0;
+  playerSeek.max = String(duration || 0);
+  if (!playerSeeking) playerSeek.value = String(player.currentTime || 0);
+  playerTime.textContent = formatPlayerTime(player.currentTime) + " / " + formatPlayerTime(duration);
+  const label = player.paused ? "Play" : "Pause";
+  playerToggle.textContent = label;
+  playerToggle.setAttribute("aria-label", label);
+}
+
+playerToggle.addEventListener("click", () => {
+  if (!player.getAttribute("src")) return;
+  if (player.paused) player.play();
+  else player.pause();
 });
+player.addEventListener("play", paintPlayer);
+player.addEventListener("pause", paintPlayer);
+player.addEventListener("timeupdate", paintPlayer);
+player.addEventListener("loadedmetadata", paintPlayer);
+player.addEventListener("emptied", paintPlayer);
+playerSeek.addEventListener("pointerdown", () => { playerSeeking = true; });
+playerSeek.addEventListener("pointerup", () => { playerSeeking = false; });
+playerSeek.addEventListener("input", () => {
+  if (Number.isFinite(player.duration)) player.currentTime = Number(playerSeek.value);
+  paintPlayer();
+});
+
 document.getElementById("filter-form").addEventListener("input", onFilterInput);
+document.getElementById("path-band").addEventListener("input", onFilterInput);
 document.getElementById("filter-form").addEventListener("submit", (event) => {
   const form = document.getElementById("filter-form");
   if (!validateMetricRanges() || !form.checkValidity()) {

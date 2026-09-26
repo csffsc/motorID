@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 
 from catalog import Catalog
-from console_tracks import flight_line, position_points
+from console_tracks import flight_line, path_rollup, position_points
 from review_api import DEFAULT_TIME_ZONE, make_server, resolve_time_zone
 from take_metrics import ClosestMetrics
 
@@ -239,6 +239,18 @@ class ReviewApiTests(unittest.TestCase):
         status, body, _ = self.request("GET", f"/takes/{take_id}/audio")
         self.assertEqual(status, 403)
         self.assertNotEqual(body, inside_bytes)
+
+        with tempfile.TemporaryDirectory() as data_dir:
+            ssd_name = "recording_ac90a8_ssd.wav"
+            ssd_path = os.path.join(data_dir, ssd_name)
+            ssd_bytes = b"RIFF" + b"\x00" * 4 + b"WAVE-ssd"
+            with open(ssd_path, "wb") as handle:
+                handle.write(ssd_bytes)
+            self.catalog.patch_audio(take_id, ssd_path, 32000, 90, "USB", 0.5, 0.25)
+            with unittest.mock.patch("review_api.DATA_RECORDING_DIR", data_dir):
+                status, body, _ = self.request("GET", f"/takes/{take_id}/audio")
+            self.assertEqual(status, 200)
+            self.assertEqual(body, ssd_bytes)
 
         os.makedirs(os.path.join(self._dir.name, "clips"))
         self.catalog.patch_audio(take_id, "clips", 32000, 90, "USB", 0.5, 0.25)
@@ -472,6 +484,8 @@ class ReviewApiTests(unittest.TestCase):
             self.assertEqual(row["heading_deg"], expected["heading_deg"])
             self.assertEqual(row["ground_speed_kt"], expected["ground_speed_kt"])
             self.assertEqual(row["altitude_ft"], expected["altitude_ft"])
+            points = position_points(self.catalog.sbs_lines(row["take_id"]))
+            self.assertEqual(row["rollup"], path_rollup(points))
 
         status, body, _ = self.request("GET", f"/tracks?ids={first},999999")
         self.assertEqual(status, 200)
@@ -500,6 +514,41 @@ class ReviewApiTests(unittest.TestCase):
                 status, _, content_type = self.request("GET", path)
                 self.assertEqual(status, 400)
                 self.assertEqual(content_type, "application/json")
+
+    def test_seen_before_on_list_and_detail(self):
+        first = self.catalog.open_take("ac90a8", "2026-09-22T03:00:00+00:00", 4.0, 10000)
+        second = self.catalog.open_take("ac90a8", "2026-09-22T04:00:00+00:00", 4.0, 10000)
+        self.catalog.patch_audio(second, "recording_ac90a8.wav", 32000, 90, "USB", 0.5, 0.25)
+        anonymous = self.catalog.open_take("a12ae4", "2026-09-22T05:00:00+00:00", 4.0, 10000)
+        self.catalog.upsert_derived(anonymous, {**_derived_row(), "addr_non_icao": 1})
+        plain = self.catalog.open_take("a12ae4", "2026-09-22T06:00:00+00:00", 4.0, 10000)
+        repeat = self.catalog.open_take("a12ae4", "2026-09-22T07:00:00+00:00", 4.0, 10000)
+        self.catalog.upsert_derived(repeat, {**_derived_row(), "addr_non_icao": 1})
+
+        status, body, _ = self.request("GET", "/takes?limit=10")
+        self.assertEqual(status, 200)
+        listed = {row["id"]: row for row in json.loads(body)["takes"]}
+        self.assertFalse(listed[first]["seen_before"])
+        self.assertEqual(listed[first]["prior_count"], 0)
+        self.assertIsNone(listed[first]["prior_started_at"])
+        self.assertTrue(listed[second]["seen_before"])
+        self.assertEqual(listed[second]["prior_count"], 1)
+        self.assertEqual(listed[second]["prior_started_at"], "2026-09-22T03:00:00+00:00")
+        self.assertEqual(listed[second]["audio_duration_s"], 90)
+        self.assertEqual(listed[second]["wav_path"], "recording_ac90a8.wav")
+        self.assertFalse(listed[anonymous]["seen_before"])
+        self.assertFalse(listed[plain]["seen_before"])
+        self.assertEqual(listed[plain]["prior_count"], 0)
+        self.assertFalse(listed[repeat]["seen_before"])
+        self.assertEqual(listed[repeat]["prior_count"], 0)
+
+        status, body, _ = self.request("GET", f"/takes/{second}")
+        self.assertEqual(status, 200)
+        detail = json.loads(body)
+        self.assertTrue(detail["seen_before"])
+        self.assertEqual(detail["prior_count"], 1)
+        self.assertEqual(detail["prior_started_at"], "2026-09-22T03:00:00+00:00")
+        self.assertEqual(detail["audio_duration_s"], 90)
 
 
 if __name__ == "__main__":

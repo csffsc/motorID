@@ -5,12 +5,12 @@ Backfill only updates take metrics. SBS, derived, and join data stay read-only.
 
 from __future__ import annotations
 
-import io
 import logging
 import math
 import os
 import re
 import sqlite3
+import struct
 import wave
 from datetime import datetime, timezone
 from pathlib import Path
@@ -174,6 +174,39 @@ def flight_line(points) -> dict | None:
         "heading_deg": heading,
         "ground_speed_kt": _median_rounded(points, "gs_kt"),
         "altitude_ft": _median_rounded(points, "alt_ft"),
+    }
+
+
+def path_rollup(points) -> dict | None:
+    """Start and end time, elevation range, and endpoints for one take."""
+    if not points:
+        return None
+    times = []
+    for point in points:
+        parsed = _parse_time(point.get("recv_at"))
+        if parsed is not None:
+            times.append(parsed)
+    altitudes = []
+    for point in points:
+        number = _float(point.get("alt_ft"))
+        if number is not None:
+            altitudes.append(number)
+    start = points[0]
+    end = points[-1]
+    return {
+        "time": {
+            "start": times[0].isoformat() if times else None,
+            "end": times[-1].isoformat() if times else None,
+        },
+        "elevation": {
+            "min_ft": int(round(min(altitudes))) if altitudes else None,
+            "median_ft": _median_rounded(points, "alt_ft"),
+            "max_ft": int(round(max(altitudes))) if altitudes else None,
+        },
+        "position": {
+            "start": {"lat": start["lat"], "lon": start["lon"]},
+            "end": {"lat": end["lat"], "lon": end["lon"]},
+        },
     }
 
 
@@ -428,6 +461,7 @@ def track_payload(catalog, take_id: int):
             "ground_speed_kt": flight["ground_speed_kt"],
             "altitude_ft": flight["altitude_ft"],
         },
+        "rollup": path_rollup(points),
     }
 
 
@@ -450,56 +484,128 @@ def overview_tracks(catalog, ids) -> dict:
                 "heading_deg": flight["heading_deg"],
                 "ground_speed_kt": flight["ground_speed_kt"],
                 "altitude_ft": flight["altitude_ft"],
+                "rollup": payload["rollup"],
             }
         )
     return {"tracks": tracks}
 
 
+_PLAY_CHUNK_FRAMES = 8192
+_U8_HIGH = bytes(value ^ 0x80 for value in range(256))
+
+
+def _pcm16_header(channels: int, rate: int, nframes: int) -> bytes:
+    data_bytes = nframes * channels * 2
+    block_align = channels * 2
+    return struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + data_bytes,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        channels,
+        rate,
+        rate * block_align,
+        block_align,
+        16,
+        b"data",
+        data_bytes,
+    )
+
+
 def _pcm16_frames(frames: bytes, width: int) -> bytes:
     if width == 2:
         return frames
-    if width not in (1, 3, 4):
-        raise wave.Error(f"unsupported sample width {width}")
+    if width == 4:
+        return _high_bytes(frames, 4, 2)
+    if width == 3:
+        return _high_bytes(frames, 3, 1)
+    if width == 1:
+        return _u8_to_pcm16(frames)
+    raise wave.Error(f"unsupported sample width {width}")
+
+
+def _high_bytes(frames: bytes, width: int, start: int) -> bytes:
     count = len(frames) // width
+    if count == 0:
+        return b""
+    src = memoryview(frames)
     out = bytearray(count * 2)
-    for index in range(count):
-        chunk = frames[index * width : (index + 1) * width]
-        if width == 1:
-            sample = chunk[0] - 128
-            scaled = sample << 8
-        elif width == 3:
-            sample = int.from_bytes(chunk, "little", signed=True)
-            scaled = sample >> 8
-        else:
-            sample = int.from_bytes(chunk, "little", signed=True)
-            scaled = sample >> 16
-        if scaled > 32767:
-            scaled = 32767
-        elif scaled < -32768:
-            scaled = -32768
-        out[index * 2 : (index + 1) * 2] = int(scaled).to_bytes(2, "little", signed=True)
+    out[0::2] = src[start:count * width : width]
+    out[1::2] = src[start + 1:count * width : width]
     return bytes(out)
+
+
+def _u8_to_pcm16(frames: bytes) -> bytes:
+    if not frames:
+        return b""
+    out = bytearray(len(frames) * 2)
+    out[1::2] = frames.translate(_U8_HIGH)
+    return bytes(out)
+
+
+class Pcm16Wav:
+    """16-bit WAV stream. The first chunk is the header and reads no audio frames."""
+
+    def __init__(self, path: str, frames_per_chunk: int = _PLAY_CHUNK_FRAMES):
+        self._source = wave.open(path, "rb")
+        self._closed = False
+        try:
+            self.channels = self._source.getnchannels()
+            self.width = self._source.getsampwidth()
+            self.rate = self._source.getframerate()
+            self.nframes = self._source.getnframes()
+            if self.width not in (1, 2, 3, 4):
+                raise wave.Error(f"unsupported sample width {self.width}")
+            self.header = _pcm16_header(self.channels, self.rate, self.nframes)
+            self.content_length = len(self.header) + self.nframes * self.channels * 2
+        except Exception:
+            self.close()
+            raise
+        self._frames_per_chunk = frames_per_chunk
+        self._remaining = self.nframes
+        self._header_sent = False
+
+    def close(self) -> None:
+        if not self._closed:
+            self._source.close()
+            self._closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
+    def __iter__(self):
+        return self
+
+    def __next__(self) -> bytes:
+        if not self._header_sent:
+            self._header_sent = True
+            return self.header
+        if self._remaining <= 0:
+            self.close()
+            raise StopIteration
+        count = min(self._frames_per_chunk, self._remaining)
+        raw = self._source.readframes(count)
+        frame_bytes = self.width * self.channels
+        got = len(raw) // frame_bytes if frame_bytes else 0
+        if got <= 0:
+            self.close()
+            raise EOFError("truncated wav")
+        self._remaining -= got
+        if self.width == 2:
+            return raw
+        return _pcm16_frames(raw, self.width)
 
 
 def transcode_wav_to_pcm16(path: str) -> bytes:
     """16-bit PCM WAV in memory. The file on disk is not modified."""
-    with wave.open(path, "rb") as source:
-        channels = source.getnchannels()
-        width = source.getsampwidth()
-        rate = source.getframerate()
-        frames = source.readframes(source.getnframes())
-    pcm = _pcm16_frames(frames, width)
-    return _wrap_pcm16(pcm, channels, rate)
-
-
-def _wrap_pcm16(frames: bytes, channels: int, rate: int) -> bytes:
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as target:
-        target.setnchannels(channels)
-        target.setsampwidth(2)
-        target.setframerate(rate)
-        target.writeframes(frames)
-    return buffer.getvalue()
+    with Pcm16Wav(path) as stream:
+        return b"".join(stream)
 
 
 def _quote(name: str) -> str:

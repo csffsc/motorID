@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from console_tracks import flight_line
+from console_tracks import flight_line, path_rollup
 
 LAT0 = 42.53
 LON0 = -71.35
@@ -137,6 +137,37 @@ class FlightLineTests(unittest.TestCase):
         fitted = flight_line(points)
         self.assertEqual(fitted["altitude_ft"], 2000)
         self.assertEqual(fitted["ground_speed_kt"], 100)
+
+
+class PathRollupTests(unittest.TestCase):
+    def test_empty_points_have_no_rollup(self):
+        self.assertIsNone(path_rollup([]))
+
+    def test_rollup_spans_time_elevation_and_position(self):
+        points = [
+            _point(0, 0, recv_at="2026-09-22T04:00:00+00:00", alt_ft="1000"),
+            _point(200, 0, recv_at="2026-09-22T04:00:10+00:00", alt_ft="not-a-number"),
+            _point(400, 0, recv_at="2026-09-22T04:01:50+00:00", alt_ft="3000"),
+            _point(600, 0, recv_at="2026-09-22T04:02:00+00:00", alt_ft="2000"),
+        ]
+        rollup = path_rollup(points)
+        self.assertEqual(rollup["time"]["start"], "2026-09-22T04:00:00+00:00")
+        self.assertEqual(rollup["time"]["end"], "2026-09-22T04:02:00+00:00")
+        self.assertEqual(rollup["elevation"]["min_ft"], 1000)
+        self.assertEqual(rollup["elevation"]["median_ft"], 2000)
+        self.assertEqual(rollup["elevation"]["max_ft"], 3000)
+        self.assertEqual(rollup["position"]["start"], {"lat": points[0]["lat"], "lon": points[0]["lon"]})
+        self.assertEqual(rollup["position"]["end"], {"lat": points[-1]["lat"], "lon": points[-1]["lon"]})
+
+    def test_missing_times_and_altitudes_leave_those_fields_empty(self):
+        points = [_point(0, 0), _point(500, 0, alt_ft="1500")]
+        rollup = path_rollup(points)
+        self.assertEqual(rollup["time"], {"start": None, "end": None})
+        self.assertEqual(rollup["elevation"]["min_ft"], 1500)
+        self.assertEqual(rollup["elevation"]["median_ft"], 1500)
+        self.assertEqual(rollup["elevation"]["max_ft"], 1500)
+        self.assertEqual(rollup["position"]["start"]["lat"], points[0]["lat"])
+        self.assertEqual(rollup["position"]["end"]["lat"], points[1]["lat"])
 
 
 if __name__ == "__main__":

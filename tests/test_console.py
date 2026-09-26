@@ -13,7 +13,7 @@ import urllib.request
 import wave
 
 from catalog import Catalog
-from console_tracks import backfill_closest_metrics, flight_line
+from console_tracks import backfill_closest_metrics, flight_line, path_rollup
 from geofence import FENCE_CENTER_LAT, FENCE_CENTER_LON
 from review_api import make_server
 
@@ -415,6 +415,7 @@ class ConsoleTests(unittest.TestCase):
             payload.get("flight", {}).get("lines"),
             flight_line(payload["points"])["lines"],
         )
+        self.assertEqual(payload["rollup"], path_rollup(payload["points"]))
         self.assertNotIn("no-position", json.dumps(payload["points"]))
         self.assertEqual(_raw_bytes(self.catalog, take_id), before)
         status, _, _ = self.request("GET", "/takes/999/track")
@@ -520,6 +521,42 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(struct.unpack("<hh", frames), (32767, -32768))
         with open(path, "rb") as handle:
             self.assertEqual(handle.read(), original)
+
+    def test_play_sends_wav_header_before_converting_frames(self):
+        take_id = self.catalog.open_take("ac90a8", "t", 4.0, 10000)
+        path = os.path.join(self._dir.name, "clip.wav")
+        with wave.open(path, "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(4)
+            handle.setframerate(32000)
+            handle.writeframes(struct.pack("<i", 65536) * 64)
+        self.catalog.patch_audio(take_id, "clip.wav", 32000, 90, "USB", 0.1, 0.2)
+        host, port = self.httpd.server_address
+        release = threading.Event()
+        original = wave.Wave_read.readframes
+
+        def blocked(source, count):
+            release.wait(2)
+            return original(source, count)
+
+        wave.Wave_read.readframes = blocked
+        sock = socket.create_connection((host, port), timeout=2)
+        try:
+            sock.sendall(
+                f"GET /takes/{take_id}/play HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode()
+            )
+            sock.settimeout(0.5)
+            received = b""
+            try:
+                while b"RIFF" not in received and len(received) < 4096:
+                    received += sock.recv(1024)
+            except socket.timeout:
+                pass
+            self.assertIn(b"RIFF", received)
+        finally:
+            release.set()
+            wave.Wave_read.readframes = original
+            sock.close()
 
     def test_nasr_low_airways_skip_gaps_unknowns_and_jets(self):
         nasr = os.path.join(self._dir.name, "nasr")
@@ -731,6 +768,13 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn('id="download-wav"', anchor)
         self.assertIn(" download", anchor)
         self.assertIn(">Download WAV<", anchor)
+        self.assertIn('id="player-toggle"', text)
+        self.assertIn('id="player-seek"', text)
+        self.assertIn('data-verdict="good"', text)
+        self.assertIn("background: #166534", text)
+        self.assertIn("background: #991b1b", text)
+        self.assertIn("background: #a16207", text)
+        self.assertNotIn("<audio id=\"player\" controls", text)
 
         render_takes = text[
             text.index("function renderTakes()"):
@@ -742,6 +786,17 @@ class ConsoleTests(unittest.TestCase):
         self.assertLess(listed, badge)
         self.assertLess(badge, label)
         self.assertIn('setAttribute("aria-label", "Audio file available")', render_takes)
+        self.assertIn("function seenBeforeLabel(row)", text)
+        self.assertIn('className = "seen-badge"', render_takes)
+        self.assertIn('badge.textContent = "Seen " + Number(row.prior_count)', render_takes)
+        self.assertIn("seenBeforeLabel(row)", render_takes)
+        self.assertIn('id="detail-seen"', text)
+        render = text[
+            text.index("function renderDetail()"):
+            text.index("function formatLatLon(")
+        ]
+        self.assertIn("seenBeforeLabel(detail)", render)
+        self.assertLess(render.index("if (!detail)"), render.index('seen.textContent = ""'))
 
         render = text[
             text.index("function renderDetail()"):
@@ -782,12 +837,26 @@ class ConsoleTests(unittest.TestCase):
         self.assertLess(empty, request)
         self.assertIn("generation !== state.overviewGeneration", loader)
 
+        sync = text[
+            text.index("function syncPlottedToFilter()"):
+            text.index("function onFilterInput()")
+        ]
+        self.assertIn("visibleTakes()", sync)
+        self.assertIn("state.checkedIds", sync)
+        self.assertIn("state.checkedTracks", sync)
+        self.assertIn("state.overviewTracks", sync)
+
         refresh = text[
             text.index("function onFilterInput()"):
             text.index("function renderTakes()")
         ]
+        self.assertLess(refresh.index("syncPlottedToFilter();"), refresh.index("renderTakes();"))
         self.assertLess(
             refresh.index("renderTakes();"),
+            refresh.index("if (state.showFilteredLines) loadOverviewTracks();"),
+        )
+        self.assertLess(
+            refresh.index("draw();"),
             refresh.index("if (state.showFilteredLines) loadOverviewTracks();"),
         )
 
@@ -806,17 +875,32 @@ class ConsoleTests(unittest.TestCase):
         ]
         self.assertIn('kind: "flight"', drawing)
         self.assertIn("take_id: row.take_id", drawing)
+        self.assertIn("row.take_id !== state.selected", drawing)
+        self.assertNotIn("row.take_id === state.selected", drawing)
+        self.assertIn("const width = 3.5", drawing)
+        self.assertNotIn("selected ? 3.5 : 2", text)
+        self.assertIn("state.track.flight", drawing)
         self.assertLess(
-            drawing.index("row.take_id !== state.selected"),
-            drawing.index("row.take_id === state.selected"),
+            drawing.index("function drawSelectedFlight("),
+            drawing.index("visibleTakes()"),
+        )
+        self.assertLess(
+            drawing.index("visibleTakes()"),
+            drawing.index("state.track.flight"),
+        )
+        self.assertLess(
+            paint.index("drawCheckedLines(ctx, project)"),
+            paint.index("drawSelectedFlight(ctx, project)"),
         )
 
         pointer = text[
             text.index('canvas.addEventListener("pointerup"'):
             text.index('canvas.addEventListener("wheel"')
         ]
-        self.assertLess(pointer.index("moved < 5"), pointer.index("selectTake("))
+        self.assertLess(pointer.index("moved < 8"), pointer.index("selectTake("))
         self.assertLess(pointer.index('hit.kind === "flight"'), pointer.index("selectTake("))
+        self.assertIn("drag.hit.take_id", pointer)
+        self.assertNotIn("showFilteredLines", pointer)
 
         self.assertIn('id="detail-flight"', text)
         render = text[
@@ -836,6 +920,7 @@ class ConsoleTests(unittest.TestCase):
         ]
         self.assertIn("state.overviewTracks", box)
         self.assertIn("state.showFilteredLines", box)
+        self.assertIn("state.track.flight", box)
 
     def test_sort_groups_type_size_and_flight_color(self):
         status, body, _ = self.request("GET", "/")
@@ -855,6 +940,96 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("flightColor(track.take_id)", text)
         self.assertIn("state.takeSort", text)
         self.assertIn('if (state.showFilteredLines) loadOverviewTracks();', text)
+
+    def test_path_band_and_checked_flight_lines(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertIn('id="path-band"', text)
+        self.assertIn("grid-template-columns: 1fr 1fr 1fr", text)
+        self.assertIn("font-size: 28px", text)
+        self.assertIn("font-size: 13px", text)
+        for label in ("Time", "Elevation", "Position"):
+            self.assertIn(f'class="path-label">{label}<', text)
+        band = text[
+            text.index("function renderPathBand()"):
+            text.index("async function loadTakes()")
+        ]
+        self.assertIn("band.hidden = true", band)
+        self.assertIn("flightColor(detail.id)", band)
+        self.assertIn("pathLengthClock(time.start, time.end)", band)
+        self.assertIn("formatClock", band)
+        self.assertIn('label: "Min"', band)
+        self.assertIn('label: "Median"', band)
+        self.assertIn('label: "Max"', band)
+        self.assertIn("elevation.min_ft", band)
+        self.assertIn("elevation.median_ft", band)
+        self.assertIn("elevation.max_ft", band)
+        self.assertIn("detail.closest_distance_km", band)
+        self.assertIn('toFixed(1) + " km"', band)
+        self.assertIn("toFixed(4)", text)
+        self.assertIn('className = "take-row"', text)
+        self.assertIn('className = "plot-path"', text)
+        self.assertIn("function setChecked(", text)
+        self.assertIn("function loadCheckedTracks(", text)
+        self.assertIn('"/tracks?ids="', text[text.index("function loadCheckedTracks("):text.index("function setChecked(")])
+        paint = text[
+            text.index("function paint()"):
+            text.index("function makeProjector(")
+        ]
+        self.assertLess(paint.index("drawFilteredLines(ctx, project)"), paint.index("drawCheckedLines(ctx, project)"))
+        self.assertLess(paint.index("drawCheckedLines(ctx, project)"), paint.index("drawSelectedFlight(ctx, project)"))
+        drawing = text[
+            text.index("function drawCheckedLines("):
+            text.index("function drawFilteredLines(")
+        ]
+        self.assertIn("row.take_id !== state.selected", drawing)
+        self.assertNotIn("row.take_id === state.selected", drawing)
+        self.assertIn("strokeFlightLine(ctx, project, row)", drawing)
+        self.assertNotIn("strokeFlightLine(ctx, project, row, false)", text)
+        self.assertNotIn("strokeFlightLine(ctx, project, row, true)", text)
+
+    def test_path_filter_uses_rollup_overlap(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        for fragment in (
+            'id="filter-path-from"',
+            'id="filter-path-to"',
+            'id="filter-path-elevation-min"',
+            'id="filter-path-elevation-max"',
+            'id="path-filter"',
+            "function openFilterDialog()",
+            "function pathBoundsActive(",
+            "function matchesPath(",
+            "function ensurePathRollups(",
+            "localDateKey(time.start)",
+            "elevation.min_ft",
+            "elevation.max_ft",
+            "pathBoundsActive(filter)",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, text)
+        loader = text[
+            text.index("async function ensurePathRollups()"):
+            text.index("function renderTakes()")
+        ]
+        self.assertLess(
+            loader.index("if (!filter || !pathBoundsActive(filter)) return;"),
+            loader.index('"/tracks?ids="'),
+        )
+        self.assertLess(loader.index('"/tracks?ids="'), loader.index("syncPlottedToFilter();"))
+        self.assertLess(loader.index("syncPlottedToFilter();"), loader.index("renderTakes();"))
+        self.assertIn("start += 100", loader)
+        self.assertIn('addEventListener("click", openFilterDialog)', text)
+        band = text[text.index('id="path-band"'):text.index('id="map"')]
+        self.assertIn('id="filter-path-from"', band)
+        self.assertIn('id="filter-path-elevation-min"', band)
+        self.assertIn('id="filter-distance-min"', band)
+        self.assertIn('id="filter-distance-max"', band)
+        self.assertNotIn('id="filter-path-lat-min"', band)
+        self.assertIn('form="filter-form"', band)
+        self.assertIn('getElementById("path-band").addEventListener("input", onFilterInput)', text)
 
 
 if __name__ == "__main__":
