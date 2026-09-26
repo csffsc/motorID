@@ -210,6 +210,7 @@
         <label><input type="checkbox" id="low-airways" checked> Low</label>
         <label><input type="checkbox" id="high-airways"> Jet and Q</label>
       </fieldset>
+      <label><input type="checkbox" id="show-filtered-lines"> Filtered flights</label>
     </div>
     <canvas id="map"></canvas>
     <p id="credit"></p>
@@ -217,6 +218,7 @@
   <section id="detail">
     <h2 id="detail-title">No take selected</h2>
     <p id="detail-meta"></p>
+    <p id="detail-flight"></p>
     <div id="detail-stcs"></div>
     <audio id="player" controls></audio>
     <a id="download-wav" download hidden>Download WAV</a>
@@ -353,6 +355,9 @@ const state = {
   hits: [],
   takeTotal: 0
 };
+state.showFilteredLines = false;
+state.overviewTracks = [];
+state.overviewGeneration = 0;
 
 const canvas = document.getElementById("map");
 const tip = document.getElementById("tip");
@@ -595,9 +600,32 @@ function applyFilterDraft() {
   }
 }
 
+async function loadOverviewTracks() {
+  const generation = ++state.overviewGeneration;
+  const rows = visibleTakes();
+  if (!rows.length) {
+    state.overviewTracks = [];
+    resetChartView();
+    draw();
+    return;
+  }
+  const collected = [];
+  for (let start = 0; start < rows.length; start += 100) {
+    const ids = rows.slice(start, start + 100).map((row) => row.id).join(",");
+    const payload = await getJson("/tracks?ids=" + ids);
+    if (generation !== state.overviewGeneration) return;
+    collected.push(...(payload.tracks || []));
+  }
+  if (generation !== state.overviewGeneration) return;
+  state.overviewTracks = collected;
+  resetChartView();
+  draw();
+}
+
 function onFilterInput() {
   applyFilterDraft();
   renderTakes();
+  if (state.showFilteredLines) loadOverviewTracks();
 }
 
 function renderTakes() {
@@ -664,6 +692,7 @@ function renderDetail() {
   const detail = state.detail;
   const title = document.getElementById("detail-title");
   const meta = document.getElementById("detail-meta");
+  const flightLine = document.getElementById("detail-flight");
   const stcs = document.getElementById("detail-stcs");
   const note = document.getElementById("detail-note");
   const player = document.getElementById("player");
@@ -672,6 +701,7 @@ function renderDetail() {
   if (!detail) {
     title.textContent = "No take selected";
     meta.textContent = "";
+    flightLine.textContent = "";
     note.textContent = "";
     player.removeAttribute("src");
     download.hidden = true;
@@ -688,6 +718,21 @@ function renderDetail() {
     formatTakeTime(detail.started_at)
   ].filter(Boolean);
   meta.textContent = bits.join(" · ");
+  const track = state.track;
+  const flight = track && track.flight;
+  const characteristics = [];
+  if (flight && flight.heading_deg != null) characteristics.push(flight.heading_deg + "°");
+  if (flight && flight.ground_speed_kt != null) characteristics.push(flight.ground_speed_kt + " kt");
+  if (flight && flight.altitude_ft != null) characteristics.push(flight.altitude_ft + " ft");
+  if (detail.closest_distance_km != null) {
+    characteristics.push(Number(detail.closest_distance_km).toFixed(1) + " km");
+  }
+  if (detail.closest_altitude_ft != null) {
+    characteristics.push(Math.round(Number(detail.closest_altitude_ft)) + " ft at closest");
+  }
+  const duration = formatClock(detail.audio_duration_s);
+  if (duration) characteristics.push(duration);
+  flightLine.textContent = characteristics.join(" · ");
   const items = Array.isArray(detail.stcs) ? detail.stcs : [];
   for (const item of items) {
     const line = document.createElement("p");
@@ -755,8 +800,25 @@ async function selectTake(id) {
   draw();
 }
 
+function formatClock(seconds) {
+  if (seconds == null || seconds === "") return "";
+  const value = Number(seconds);
+  if (!Number.isFinite(value)) return "";
+  const total = Math.max(0, Math.round(value));
+  const minutes = Math.floor(total / 60);
+  const rest = String(total % 60).padStart(2, "0");
+  return minutes + ":" + rest;
+}
+
 function trackBox() {
   const points = [];
+  if (state.showFilteredLines) {
+    for (const row of state.overviewTracks) {
+      for (const line of row.lines || []) {
+        for (const point of line) points.push(point);
+      }
+    }
+  }
   if (state.track) {
     for (const point of state.track.points) points.push(point);
     const fence = state.track.fence;
@@ -941,7 +1003,8 @@ function paint() {
   drawFence(ctx, project);
   drawJoinLayers(ctx, project);
   if (state.showSnapshot) drawSnapshot(ctx, project);
-  if (state.showTrack) drawTrack(ctx, project);
+  if (state.showFilteredLines) drawFilteredLines(ctx, project);
+  else if (state.showTrack) drawTrack(ctx, project);
 }
 
 function makeProjector(box, width, height) {
@@ -1037,6 +1100,42 @@ function strokePath(ctx, project, points, indexes, color, width) {
   ctx.strokeStyle = color;
   ctx.lineWidth = width;
   ctx.stroke();
+}
+
+function drawFilteredLines(ctx, project) {
+  for (const row of state.overviewTracks) {
+    if (row.take_id !== state.selected) strokeFlightLine(ctx, project, row, false);
+  }
+  for (const row of state.overviewTracks) {
+    if (row.take_id === state.selected) strokeFlightLine(ctx, project, row, true);
+  }
+}
+
+function strokeFlightLine(ctx, project, row, selected) {
+  const color = selected ? "#9a3412" : "#c2410c";
+  const width = selected ? 3.5 : 2;
+  for (const line of row.lines || []) {
+    if (!line || line.length < 2) continue;
+    ctx.beginPath();
+    line.forEach((point, index) => {
+      const [x, y] = project(point.lat, point.lon);
+      if (index === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "rgba(255,253,248,0.9)";
+    ctx.lineWidth = width + 3;
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.stroke();
+    for (let index = 1; index < line.length; index += 1) {
+      const a = project(line[index - 1].lat, line[index - 1].lon);
+      const b = project(line[index].lat, line[index].lon);
+      state.hits.push({ kind: "flight", a, b, take_id: row.take_id, track: row });
+    }
+  }
 }
 
 function drawTrack(ctx, project) {
@@ -1150,7 +1249,21 @@ function hover(event) {
   tip.hidden = false;
   tip.style.left = (event.clientX + 12) + "px";
   tip.style.top = (event.clientY + 12) + "px";
-  tip.textContent = found.kind === "point" ? pointText(found.point) : segmentText(found.segment);
+  if (found.kind === "point") tip.textContent = pointText(found.point);
+  else if (found.kind === "flight") tip.textContent = flightText(found);
+  else tip.textContent = segmentText(found.segment);
+}
+
+function flightText(hit) {
+  const row = state.takes.find((item) => item.id === hit.take_id) || {};
+  const parts = [];
+  if (row.icao24) parts.push(row.icao24);
+  if (row.callsign) parts.push(row.callsign);
+  if (hit.track && hit.track.heading_deg != null) parts.push(hit.track.heading_deg + "°");
+  if (row.closest_distance_km != null) {
+    parts.push(Number(row.closest_distance_km).toFixed(1) + " km");
+  }
+  return parts.join(" · ");
 }
 
 function pointText(point) {
@@ -1192,6 +1305,18 @@ document.querySelectorAll('input[name="basemap"]').forEach((input) => {
   });
 });
 
+document.getElementById("show-filtered-lines").addEventListener("change", (event) => {
+  state.showFilteredLines = event.target.checked;
+  resetChartView();
+  if (state.showFilteredLines) {
+    loadOverviewTracks();
+    return;
+  }
+  state.overviewGeneration += 1;
+  state.overviewTracks = [];
+  draw();
+});
+
 document.getElementById("low-airways").addEventListener("change", (event) => {
   state.showLow = event.target.checked;
   draw();
@@ -1230,7 +1355,21 @@ canvas.addEventListener("pointermove", (event) => {
   }
   hover(event);
 });
-canvas.addEventListener("pointerup", () => { state.drag = null; });
+canvas.addEventListener("pointerup", (event) => {
+  const drag = state.drag;
+  state.drag = null;
+  if (!drag || !state.showFilteredLines) return;
+  const moved = Math.hypot(event.clientX - drag.x, event.clientY - drag.y);
+  if (!(moved < 5)) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  let found = null;
+  for (const hit of state.hits) {
+    if (hit.kind === "flight" && distanceToSegment(x, y, hit.a, hit.b) < 8) found = hit;
+  }
+  if (found) selectTake(found.take_id);
+});
 canvas.addEventListener("wheel", (event) => {
   event.preventDefault();
   if (state.basemap === "plot") {

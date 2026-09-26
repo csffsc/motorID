@@ -19,6 +19,7 @@ from catalog import Catalog, resolve_db_path
 from console_tracks import (
     backfill_closest_metrics,
     layer_list,
+    overview_tracks,
     track_payload,
     transcode_wav_to_pcm16,
 )
@@ -29,6 +30,7 @@ DEFAULT_PORT = 8765
 DEFAULT_TIME_ZONE = "America/New_York"
 VERDICTS = frozenset({"good", "bad", "unsure"})
 _MAX_BODY = 65536
+_MAX_TRACK_IDS = 100
 CONSOLE_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "console", "index.html")
 
 
@@ -143,6 +145,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
         parts, query = _split(self.path)
         if not parts:
             self._page()
+            return
+        if parts == ["tracks"]:
+            self._tracks(query)
             return
         if parts == ["layers"]:
             self._layers(query)
@@ -273,6 +278,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
         self._json(200, payload)
 
+    def _tracks(self, query) -> None:
+        ids = _track_ids(query)
+        if ids is None:
+            self._json(400, {"error": "ids must be 1 to 100 positive integers"})
+            return
+        self._json(200, overview_tracks(self.catalog, ids))
+
     def _track(self, take_id: int) -> None:
         payload = track_payload(self.catalog, take_id)
         if payload is None:
@@ -387,6 +399,27 @@ def _take_id(text: str):
     if not text.isdigit():
         return None
     return int(text)
+
+
+def _track_ids(query):
+    raw_values = query.get("ids")
+    if not raw_values:
+        return None
+    text = str(raw_values[0]).strip()
+    if not text:
+        return None
+    parts = [part.strip() for part in text.split(",")]
+    if not parts or len(parts) > _MAX_TRACK_IDS:
+        return None
+    ids = []
+    for part in parts:
+        if not part.isdigit():
+            return None
+        take_id = int(part)
+        if take_id < 1:
+            return None
+        ids.append(take_id)
+    return ids
 
 
 def _query_take_id(query):
