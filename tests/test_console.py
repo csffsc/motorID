@@ -837,6 +837,25 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("state.overviewTracks", box)
         self.assertIn("state.showFilteredLines", box)
 
+    def test_sort_groups_type_size_and_flight_color(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertIn("font: 18px/1.45", text)
+        self.assertIn("grid-template-columns: 320px 1fr 340px", text)
+        self.assertIn("font-size: 22px", text)
+        self.assertIn('id="take-sort"', text)
+        for value in ("newest", "oldest", "closest", "icao", "callsign"):
+            self.assertIn(f'value="{value}"', text)
+        self.assertIn('className = "group-break"', text)
+        self.assertIn("function flightColor", text)
+        self.assertIn("flightColor(row.id)", text)
+        self.assertIn("flightColor(detail.id)", text)
+        self.assertIn("flightColor(row.take_id)", text)
+        self.assertIn("flightColor(track.take_id)", text)
+        self.assertIn("state.takeSort", text)
+        self.assertIn('if (state.showFilteredLines) loadOverviewTracks();', text)
+
 
 if __name__ == "__main__":
     unittest.main()

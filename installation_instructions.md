@@ -6,7 +6,7 @@
 
 | | |
 |---|---|
-| Center | 42.52862, −71.34803 |
+| Center | `config.yaml` (`center_lat`, `center_lon`). The committed site is 42.52862, −71.34803 |
 | Catalog gate | 4 km, ≤ 10000 ft |
 | Track radius | 8.8 km, ≤ 7500 ft |
 | Record | 90 s, centered on a closest approach inside 4 km |
