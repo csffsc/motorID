@@ -13,6 +13,8 @@ import urllib.request
 import wave
 
 from catalog import Catalog
+from console_tracks import backfill_closest_metrics
+from geofence import FENCE_CENTER_LAT, FENCE_CENTER_LON
 from review_api import make_server
 
 
@@ -184,6 +186,213 @@ class ConsoleTests(unittest.TestCase):
         )
         return take_id
 
+    def test_backfills_legacy_closest_metrics_once(self):
+        valid_id = self.catalog.open_take("ac90a8", "valid", 4.0, 10000)
+        malformed_id = self.catalog.open_take("a12f75", "malformed", 4.0, 10000)
+        ready_id = self.catalog.open_take("a12ae4", "ready", 4.0, 10000)
+        self.catalog.insert_sbs_lines(
+            valid_id,
+            [
+                {
+                    "recv_at": "valid-1",
+                    "raw": "valid-farther-lower",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": str(FENCE_CENTER_LAT + 0.01),
+                        "lon": str(FENCE_CENTER_LON),
+                        "altitude": "400",
+                    },
+                },
+                {
+                    "recv_at": "valid-2",
+                    "raw": "valid-closest",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": str(FENCE_CENTER_LAT),
+                        "lon": str(FENCE_CENTER_LON),
+                        "altitude": "2800",
+                    },
+                },
+            ],
+        )
+        self.catalog.insert_sbs_lines(
+            malformed_id,
+            [
+                {
+                    "recv_at": "malformed-1",
+                    "raw": "blank-altitude",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": str(FENCE_CENTER_LAT),
+                        "lon": str(FENCE_CENTER_LON),
+                        "altitude": None,
+                    },
+                },
+                {
+                    "recv_at": "malformed-2",
+                    "raw": "malformed-position",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": "not-a-latitude",
+                        "lon": str(FENCE_CENTER_LON),
+                        "altitude": "100",
+                    },
+                },
+            ],
+        )
+        self.catalog.insert_sbs_lines(
+            ready_id,
+            [
+                {
+                    "recv_at": "ready-1",
+                    "raw": "ready-valid-position",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": str(FENCE_CENTER_LAT),
+                        "lon": str(FENCE_CENTER_LON),
+                        "altitude": "5000",
+                    },
+                },
+            ],
+        )
+        self.catalog.mark_closest_metrics_ready(ready_id)
+        raw_before = {
+            take_id: _raw_bytes(self.catalog, take_id)
+            for take_id in (valid_id, malformed_id, ready_id)
+        }
+
+        changed = backfill_closest_metrics(
+            self.catalog,
+            self.catalog.list_review_rows(50),
+        )
+
+        self.assertEqual(changed, 2)
+        valid = self.catalog.take(valid_id)
+        self.assertAlmostEqual(valid["closest_distance_km"], 0.0)
+        self.assertEqual(valid["closest_altitude_ft"], 2800)
+        self.assertEqual(valid["closest_metrics_ready"], 1)
+        malformed = self.catalog.take(malformed_id)
+        self.assertIsNone(malformed["closest_distance_km"])
+        self.assertIsNone(malformed["closest_altitude_ft"])
+        self.assertEqual(malformed["closest_metrics_ready"], 1)
+        ready = self.catalog.take(ready_id)
+        self.assertIsNone(ready["closest_distance_km"])
+        self.assertIsNone(ready["closest_altitude_ft"])
+        self.assertEqual(ready["closest_metrics_ready"], 1)
+        for take_id, before in raw_before.items():
+            self.assertEqual(_raw_bytes(self.catalog, take_id), before)
+        self.assertEqual(
+            backfill_closest_metrics(
+                self.catalog,
+                self.catalog.list_review_rows(50),
+            ),
+            0,
+        )
+
+    def test_backfill_logs_one_take_failure_and_continues(self):
+        valid_id = self.catalog.open_take("a12f75", "valid", 4.0, 10000)
+        failed_id = self.catalog.open_take("ac90a8", "failed", 4.0, 10000)
+        self.catalog.insert_sbs_lines(
+            valid_id,
+            [
+                {
+                    "recv_at": "valid",
+                    "raw": "valid",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": str(FENCE_CENTER_LAT),
+                        "lon": str(FENCE_CENTER_LON),
+                        "altitude": "3000",
+                    },
+                },
+            ],
+        )
+        rows = self.catalog.list_review_rows(50)
+        raw_before = _raw_bytes(self.catalog, valid_id)
+        original_sbs_lines = self.catalog.sbs_lines
+
+        def isolated_failure(take_id):
+            if take_id == failed_id:
+                raise RuntimeError("broken archived row")
+            return original_sbs_lines(take_id)
+
+        self.catalog.sbs_lines = isolated_failure
+        with self.assertLogs("console_tracks", level="ERROR") as captured:
+            changed = backfill_closest_metrics(self.catalog, rows)
+
+        self.assertEqual(changed, 1)
+        self.assertIn(str(failed_id), "\n".join(captured.output))
+        self.assertEqual(self.catalog.take(failed_id)["closest_metrics_ready"], 0)
+        self.assertEqual(self.catalog.take(valid_id)["closest_metrics_ready"], 1)
+        self.assertEqual(_raw_bytes(self.catalog, valid_id), raw_before)
+
+    def test_backfill_persists_ready_results_in_batched_commits(self):
+        take_ids = [
+            self.catalog.open_take(f"{index:06x}", f"legacy-{index}", 4.0, 10000)
+            for index in range(205)
+        ]
+        statements = []
+        self.catalog._conn.set_trace_callback(statements.append)
+        try:
+            changed = backfill_closest_metrics(
+                self.catalog,
+                self.catalog.list_review_rows(1000),
+            )
+        finally:
+            self.catalog._conn.set_trace_callback(None)
+
+        commits = [
+            statement
+            for statement in statements
+            if statement.strip().upper() == "COMMIT"
+        ]
+        self.assertEqual(changed, 205)
+        self.assertEqual(len(commits), 3)
+        for take_id in take_ids:
+            row = self.catalog.take(take_id)
+            self.assertIsNone(row["closest_distance_km"])
+            self.assertIsNone(row["closest_altitude_ft"])
+            self.assertEqual(row["closest_metrics_ready"], 1)
+
+    def test_takes_route_backfills_and_exposes_metrics(self):
+        take_id = self.catalog.open_take("ac90a8", "legacy", 4.0, 10000)
+        self.catalog.insert_sbs_lines(
+            take_id,
+            [
+                {
+                    "recv_at": "legacy",
+                    "raw": "legacy-valid-position",
+                    "msg_type": "3",
+                    "parsed": {
+                        "msg_type": "3",
+                        "lat": str(FENCE_CENTER_LAT),
+                        "lon": str(FENCE_CENTER_LON),
+                        "altitude": "3500",
+                    },
+                },
+            ],
+        )
+        raw_before = _raw_bytes(self.catalog, take_id)
+
+        status, body, _ = self.request("GET", "/takes")
+
+        self.assertEqual(status, 200)
+        stored = self.catalog.take(take_id)
+        self.assertEqual(stored["closest_metrics_ready"], 1)
+        self.assertAlmostEqual(stored["closest_distance_km"], 0.0)
+        self.assertEqual(stored["closest_altitude_ft"], 3500)
+        summary = json.loads(body)["takes"][0]
+        self.assertAlmostEqual(summary["closest_distance_km"], 0.0)
+        self.assertEqual(summary["closest_altitude_ft"], 3500)
+        self.assertNotIn("closest_metrics_ready", summary)
+        self.assertEqual(_raw_bytes(self.catalog, take_id), raw_before)
+
     def test_track_orders_points_and_splits_a_90_second_gap(self):
         take_id = self._open_position_take()
         before = _raw_bytes(self.catalog, take_id)
@@ -353,6 +562,147 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("0xff", text)
         self.assertIn("0xd8", text)
 
+    def test_page_restores_complete_filters_with_closest_bounds(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        for fragment in (
+            'id="filter-dialog"',
+            "Filter recordings",
+            'id="filter-q"',
+            'id="filter-from"',
+            'name="filter-verdict"',
+            'id="filter-manufacturer"',
+            'name="filter-audio"',
+            'id="filter-duration-min"',
+            'name="filter-snapshot"',
+            'name="filter-lookup"',
+            'id="filter-distance-min"',
+            'id="filter-distance-max"',
+            'id="filter-elevation-min"',
+            'id="filter-elevation-max"',
+            "function readFilter",
+            "function matchesFilter",
+            "function visibleTakes",
+            "function localDateKey",
+            "function matchesRange",
+            "function validateRange",
+            "function validateMetricRanges",
+            "localDateKey(row.started_at)",
+            "row.closest_distance_km",
+            "row.closest_altitude_ft",
+            "Number.isFinite(value)",
+            "checkValidity()",
+            "Fix invalid range",
+            'getJson("/takes?limit=1000")',
+            "payload.time_zone || DEFAULT_TIME_ZONE",
+            "payload.total == null",
+            'id="filter-clear"',
+            "filter-form",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, text)
+        for preserved in (
+            "detail.engine_model",
+            "detail.stcs",
+            "formatTakeTime",
+            "VFR_Sectional",
+            "IFR_AreaLow",
+            'id="layer-box"',
+            'id="airway-box"',
+        ):
+            with self.subTest(preserved=preserved):
+                self.assertIn(preserved, text)
+
+    def test_invalid_filter_drafts_do_not_replace_applied_filter(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+
+        visible = text[
+            text.index("function visibleTakes()"):
+            text.index("function takesStatus()")
+        ]
+        self.assertIn("state.appliedFilter", visible)
+        self.assertNotIn("readFilter()", visible)
+
+        self.assertIn("function applyFilterDraft()", text)
+        apply_draft = text[
+            text.index("function applyFilterDraft()"):
+            text.index("function onFilterInput()")
+        ]
+        invalid = apply_draft.index(
+            "if (!validateMetricRanges() || !form.checkValidity())"
+        )
+        early_return = apply_draft.index("return;", invalid)
+        apply_filter = apply_draft.index("state.appliedFilter = filter;")
+        self.assertLess(invalid, early_return)
+        self.assertLess(early_return, apply_filter)
+        self.assertNotIn("renderTakes();", apply_draft)
+
+        refresh = text[
+            text.index("function onFilterInput()"):
+            text.index("function renderTakes()")
+        ]
+        self.assertLess(
+            refresh.index("applyFilterDraft();"),
+            refresh.index("renderTakes();"),
+        )
+
+        clear = text[
+            text.index('document.getElementById("filter-clear")'):
+            text.index("loadTakes().then")
+        ]
+        self.assertLess(clear.index(".reset()"), clear.index("onFilterInput()"))
+
+    def test_invalid_filter_draft_does_not_block_refreshed_verdict_render(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+
+        self.assertIn("function applyFilterDraft()", text)
+        apply_draft = text[
+            text.index("function applyFilterDraft()"):
+            text.index("function onFilterInput()")
+        ]
+        invalid = apply_draft.index(
+            "if (!validateMetricRanges() || !form.checkValidity())"
+        )
+        early_return = apply_draft.index("return;", invalid)
+        apply_filter = apply_draft.index("state.appliedFilter = filter;")
+        self.assertLess(early_return, apply_filter)
+
+        refresh = text[
+            text.index("function onFilterInput()"):
+            text.index("function renderTakes()")
+        ]
+        self.assertLess(
+            refresh.index("applyFilterDraft();"),
+            refresh.index("renderTakes();"),
+        )
+
+        verdict_handler = text[
+            text.index('document.querySelectorAll(".verdict")'):
+            text.index('canvas.addEventListener("pointerdown"')
+        ]
+        self.assertIn("await loadTakes();", verdict_handler)
+
+    def test_missing_wav_does_not_assign_playback_url(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        render = text[
+            text.index("function renderDetail()"):
+            text.index("async function loadTakes()")
+        ]
+
+        self.assertIn("if (detail.wav_path)", render)
+        condition = render.index("if (detail.wav_path)")
+        assignment = render.index('player.src = "/takes/" + detail.id + "/play";')
+        removal = render.index('player.removeAttribute("src");', assignment)
+        self.assertLess(condition, assignment)
+        self.assertLess(assignment, removal)
+
     def test_page_formats_configured_take_times(self):
         status, body, _ = self.request("GET", "/")
         self.assertEqual(status, 200)
@@ -364,6 +714,48 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("formatTakeTime(row.started_at)", text)
         self.assertIn("formatTakeTime(detail.started_at)", text)
         self.assertIn("payload.time_zone || DEFAULT_TIME_ZONE", text)
+
+    def test_wav_badge_and_original_download_link(self):
+        status, body, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+
+        anchor = text[
+            text.index('<audio id="player"'):
+            text.index('<div class="verdict-row">')
+        ]
+        self.assertIn('id="download-wav"', anchor)
+        self.assertIn(" download", anchor)
+        self.assertIn(">Download WAV<", anchor)
+
+        render_takes = text[
+            text.index("function renderTakes()"):
+            text.index("function renderLayers()")
+        ]
+        listed = render_takes.index("if (row.wav_path)")
+        badge = render_takes.index('className = "wav-badge"')
+        label = render_takes.index('badge.textContent = "WAV"')
+        self.assertLess(listed, badge)
+        self.assertLess(badge, label)
+        self.assertIn('setAttribute("aria-label", "Audio file available")', render_takes)
+
+        render = text[
+            text.index("function renderDetail()"):
+            text.index("async function loadTakes()")
+        ]
+        wav_condition = render.index("if (detail.wav_path)")
+        play_src = render.index('player.src = "/takes/" + detail.id + "/play";')
+        audio_href = render.index('download.href = "/takes/" + detail.id + "/audio";')
+        self.assertLess(wav_condition, play_src)
+        self.assertLess(wav_condition, audio_href)
+        self.assertLess(play_src, audio_href)
+        self.assertGreaterEqual(render.count("download.hidden = true"), 2)
+        self.assertGreaterEqual(render.count('download.removeAttribute("href")'), 2)
+        self.assertLess(render.index("if (!detail)"), render.index('download.removeAttribute("href")'))
+        self.assertLess(
+            render.index('download.removeAttribute("href")'),
+            wav_condition,
+        )
 
 
 if __name__ == "__main__":

@@ -16,7 +16,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from catalog import Catalog, resolve_db_path
-from console_tracks import layer_list, track_payload, transcode_wav_to_pcm16
+from console_tracks import (
+    backfill_closest_metrics,
+    layer_list,
+    track_payload,
+    transcode_wav_to_pcm16,
+)
 from nasr_airways import airways_in_box, nasr_directory
 
 LOOPBACK = "127.0.0.1"
@@ -67,19 +72,43 @@ def resolve_wav(catalog_dir: str, wav_path) -> str:
     return candidate
 
 
+def _attachment_disposition(path: str) -> str:
+    """Build a single-line attachment header from a resolved WAV path."""
+    name = os.path.basename(path)
+    cleaned = "".join(
+        ch for ch in name if ch.isprintable() and ch not in '"\\'
+    ).strip()
+    if not cleaned or cleaned in {".", ".."}:
+        cleaned = "audio.wav"
+    return f'attachment; filename="{cleaned}"'
+
+
+def _flag(value):
+    if value is None:
+        return None
+    return bool(value)
+
+
 def _summary(row: dict) -> dict:
     return {
         "id": row["id"],
         "started_at": row["started_at"],
         "icao24": row["icao24"],
         "wav_path": row["wav_path"],
+        "audio_duration_s": row["audio_duration_s"],
         "audio_mean": row["audio_mean"],
         "audio_range": row["audio_range"],
         "manufacturer": row["manufacturer"],
         "model": row["model"],
         "submodel": row["submodel"],
         "icao_type": row["icao_type"],
+        "callsign": row["callsign"],
         "reg": row["reg"],
+        "lookup_hit": _flag(row["lookup_hit"]),
+        "has_snapshot": bool(row["has_snapshot"]),
+        "note": row["note"],
+        "closest_distance_km": row["closest_distance_km"],
+        "closest_altitude_ft": row["closest_altitude_ft"],
         "serial_number": row["serial_number"],
         "n_engines": row["n_engines"],
         "tc_data_sheet": row["tc_data_sheet"],
@@ -95,11 +124,6 @@ def _summary(row: dict) -> dict:
 
 def _detail(row: dict, stcs=None) -> dict:
     body = _summary(row)
-    body["callsign"] = row["callsign"]
-    body["reg"] = row["reg"]
-    body["lookup_hit"] = bool(row["lookup_hit"])
-    body["has_snapshot"] = bool(row["has_snapshot"])
-    body["note"] = row["note"]
     body["reviewed_at"] = row["reviewed_at"]
     body["enthusiast_type"] = row.get("enthusiast_type")
     body["stcs"] = [] if stcs is None else stcs
@@ -194,10 +218,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "limit must be a positive integer"})
             return
         rows = self.catalog.list_review_rows(limit)
+        changed = backfill_closest_metrics(self.catalog, rows)
+        if changed:
+            rows = self.catalog.list_review_rows(limit)
         self._json(
             200,
             {
                 "takes": [_summary(row) for row in rows],
+                "total": self.catalog.take_count(),
                 "time_zone": self.time_zone,
             },
         )
@@ -296,6 +324,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         size = os.path.getsize(path)
         self.send_response(200)
         self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Disposition", _attachment_disposition(path))
         self.send_header("Content-Length", str(size))
         self.end_headers()
         with open(path, "rb") as handle:

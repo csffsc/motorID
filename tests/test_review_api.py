@@ -11,6 +11,7 @@ import urllib.request
 
 from catalog import Catalog
 from review_api import DEFAULT_TIME_ZONE, make_server, resolve_time_zone
+from take_metrics import ClosestMetrics
 
 
 def _derived_row():
@@ -79,7 +80,7 @@ class ReviewApiTests(unittest.TestCase):
                 time.sleep(0.01)
         self.fail(f"review API did not listen on {host}:{port}")
 
-    def request(self, method, path, payload=None):
+    def exchange(self, method, path, payload=None):
         data = None
         headers = {}
         if payload is not None:
@@ -88,9 +89,13 @@ class ReviewApiTests(unittest.TestCase):
         req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req) as resp:
-                return resp.status, resp.read(), resp.headers.get_content_type()
+                return resp.status, resp.read(), resp.headers
         except urllib.error.HTTPError as exc:
-            return exc.code, exc.read(), exc.headers.get_content_type()
+            return exc.code, exc.read(), exc.headers
+
+    def request(self, method, path, payload=None):
+        status, body, headers = self.exchange(method, path, payload)
+        return status, body, headers.get_content_type()
 
     def test_binds_loopback_only(self):
         self.assertEqual(self.httpd.server_address[0], "127.0.0.1")
@@ -126,10 +131,15 @@ class ReviewApiTests(unittest.TestCase):
             {"hex": "ac90a8", "t": "B738", "r": "N12345", "extra_note": "keep-me"},
             "t",
         )
+        self.catalog.record_closest_metrics(
+            take_id,
+            ClosestMetrics(distance_km=0.42, altitude_ft=1350.0),
+        )
 
         status, body, _ = self.request("GET", "/takes?limit=50")
         self.assertEqual(status, 200)
         payload = json.loads(body)
+        self.assertEqual(payload["total"], 2)
         self.assertEqual(payload["time_zone"], "America/New_York")
         self.assertEqual(
             payload["takes"][0]["started_at"],
@@ -137,6 +147,7 @@ class ReviewApiTests(unittest.TestCase):
         )
         listed = payload["takes"]
         self.assertEqual([row["id"] for row in listed], [take_id, older])
+        self.assertIsNone(listed[1]["lookup_hit"])
         row = listed[0]
         self.assertEqual(row["started_at"], "2026-09-22T04:00:00+00:00")
         self.assertEqual(row["icao24"], "ac90a8")
@@ -147,11 +158,20 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(row["model"], "737-800")
         self.assertEqual(row["submodel"], "737-800")
         self.assertEqual(row["icao_type"], "B738")
+        self.assertEqual(row["audio_duration_s"], 90)
+        self.assertEqual(row["callsign"], "UAL123")
+        self.assertEqual(row["reg"], "N12345")
+        self.assertIs(row["lookup_hit"], True)
+        self.assertIs(row["has_snapshot"], True)
+        self.assertIsNone(row["note"])
+        self.assertEqual(row["closest_distance_km"], 0.42)
+        self.assertEqual(row["closest_altitude_ft"], 1350.0)
         self.assertIsNone(row["verdict"])
-        self.assertNotIn("callsign", row)
 
         status, body, _ = self.request("GET", "/takes?limit=1")
-        self.assertEqual([item["id"] for item in json.loads(body)["takes"]], [take_id])
+        limited_payload = json.loads(body)
+        self.assertEqual([item["id"] for item in limited_payload["takes"]], [take_id])
+        self.assertEqual(limited_payload["total"], 2)
 
         status, body, _ = self.request("GET", f"/takes/{take_id}")
         self.assertEqual(status, 200)
@@ -224,6 +244,39 @@ class ReviewApiTests(unittest.TestCase):
         status, body, _ = self.request("GET", f"/takes/{take_id}/audio")
         self.assertEqual(status, 404)
         self.assertNotIn(b"recording_ac90a8.wav", body)
+
+    def test_audio_download_attaches_original_wav_basename(self):
+        name = "recording_ac90a8.wav"
+        original = b"RIFF" + b"\x00" * 4 + b"WAVE-original"
+        with open(os.path.join(self._dir.name, name), "wb") as handle:
+            handle.write(original)
+        take_id = self.catalog.open_take("ac90a8", "t", 4.0, 10000)
+        self.catalog.patch_audio(take_id, name, 32000, 90, "USB", 0.5, 0.25)
+
+        status, body, headers = self.exchange("GET", f"/takes/{take_id}/audio")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get_content_type(), "audio/wav")
+        self.assertEqual(body, original)
+        self.assertEqual(
+            headers.get("Content-Disposition"),
+            'attachment; filename="recording_ac90a8.wav"',
+        )
+
+    def test_audio_download_strips_header_breaking_characters(self):
+        name = 'clip"\r\nX-Injected: yes.wav'
+        with open(os.path.join(self._dir.name, name), "wb") as handle:
+            handle.write(b"RIFF-hostile")
+        take_id = self.catalog.open_take("ac90a8", "t", 4.0, 10000)
+        self.catalog.patch_audio(take_id, name, 32000, 90, "USB", 0.5, 0.25)
+
+        status, body, headers = self.exchange("GET", f"/takes/{take_id}/audio")
+        disposition = headers.get("Content-Disposition")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"RIFF-hostile")
+        self.assertEqual(disposition, 'attachment; filename="clipX-Injected: yes.wav"')
+        self.assertNotIn("\r", disposition)
+        self.assertNotIn("\n", disposition)
+        self.assertIsNone(headers.get("X-Injected"))
 
     def test_verdict_replaces_and_leaves_raw_lines(self):
         take_id = self.catalog.open_take("ac90a8", "t", 4.0, 10000)
@@ -359,7 +412,7 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(listed["n_engines"], 2)
         self.assertEqual(listed["tc_data_sheet"], "A28NM")
         self.assertIs(listed["registry_hit"], True)
-        self.assertNotIn("callsign", listed)
+        self.assertEqual(listed["callsign"], "UAL123")
         status, body, _ = self.request("GET", f"/takes/{take_id}")
         self.assertEqual(status, 200)
         detail = json.loads(body)

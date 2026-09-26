@@ -13,6 +13,7 @@ from typing import Optional
 from adsbdb import apply_aircraft, enabled as adsbdb_enabled, enthusiast_suffix, fetch_aircraft
 from derive import build_derived
 from faa_registry import lookup as lookup_faa
+from take_metrics import ClosestMetrics
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS takes (
@@ -26,7 +27,10 @@ CREATE TABLE IF NOT EXISTS takes (
     audio_duration_s REAL,
     audio_device TEXT,
     audio_mean REAL,
-    audio_range REAL
+    audio_range REAL,
+    closest_distance_km REAL,
+    closest_altitude_ft REAL,
+    closest_metrics_ready INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS sbs_lines (
@@ -37,6 +41,9 @@ CREATE TABLE IF NOT EXISTS sbs_lines (
     msg_type TEXT,
     parsed_json TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_sbs_lines_take_id_id
+ON sbs_lines(take_id, id);
 
 CREATE TABLE IF NOT EXISTS aircraft_json_snapshots (
     id INTEGER PRIMARY KEY,
@@ -102,8 +109,12 @@ SELECT
     takes.started_at AS started_at,
     takes.icao24 AS icao24,
     takes.wav_path AS wav_path,
+    takes.audio_duration_s AS audio_duration_s,
     takes.audio_mean AS audio_mean,
     takes.audio_range AS audio_range,
+    takes.closest_distance_km AS closest_distance_km,
+    takes.closest_altitude_ft AS closest_altitude_ft,
+    takes.closest_metrics_ready AS closest_metrics_ready,
     derived.manufacturer AS manufacturer,
     derived.model AS model,
     derived.submodel AS submodel,
@@ -136,6 +147,14 @@ LEFT JOIN reviews ON reviews.take_id = takes.id
 _SAVED_RE = re.compile(r"saved to\s+(\S+)")
 _MEAN_RE = re.compile(r"_mean_([+-]?\d+(?:\.\d+)?)_range_([+-]?\d+(?:\.\d+)?)")
 _FS_RE = re.compile(r"at\s+(\d+)\s+Hz")
+
+# CREATE TABLE IF NOT EXISTS will not add these to a database that already
+# has takes. migrate() ALTERs when a name is missing.
+_TAKES_ADDITIONS = (
+    ("closest_distance_km", "REAL"),
+    ("closest_altitude_ft", "REAL"),
+    ("closest_metrics_ready", "INTEGER NOT NULL DEFAULT 0"),
+)
 
 # CREATE TABLE IF NOT EXISTS will not add these to a database that already
 # has derived. migrate() ALTERs when a name is missing.
@@ -226,12 +245,30 @@ class Catalog:
 
     def migrate(self) -> None:
         with self._lock:
-            self._conn.executescript(SCHEMA)
-            existing = {row[1] for row in self._conn.execute("PRAGMA table_info(derived)")}
-            for name, decl in _DERIVED_ADDITIONS:
-                if name not in existing:
-                    self._conn.execute(f"ALTER TABLE derived ADD COLUMN {name} {decl}")
-            self._conn.commit()
+            try:
+                self._conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+                existing = {
+                    row[1]
+                    for row in self._conn.execute("PRAGMA table_info(takes)")
+                }
+                for name, decl in _TAKES_ADDITIONS:
+                    if name not in existing:
+                        self._conn.execute(
+                            f"ALTER TABLE takes ADD COLUMN {name} {decl}"
+                        )
+                existing = {
+                    row[1]
+                    for row in self._conn.execute("PRAGMA table_info(derived)")
+                }
+                for name, decl in _DERIVED_ADDITIONS:
+                    if name not in existing:
+                        self._conn.execute(
+                            f"ALTER TABLE derived ADD COLUMN {name} {decl}"
+                        )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def journal_mode(self) -> str:
         with self._lock:
@@ -262,6 +299,62 @@ class Catalog:
             )
             self._conn.commit()
             return int(cur.lastrowid)
+
+    def record_closest_metrics(
+        self,
+        take_id: int,
+        metrics: ClosestMetrics,
+    ) -> bool:
+        return self.write_closest_metrics_batch([(take_id, metrics)])[0]
+
+    def mark_closest_metrics_ready(self, take_id: int) -> None:
+        self.write_closest_metrics_batch([(take_id, None)])
+
+    def write_closest_metrics_batch(
+        self,
+        entries: list[tuple[int, ClosestMetrics | None]],
+    ) -> list[bool]:
+        if not entries:
+            return []
+        changed = []
+        with self._lock:
+            try:
+                for take_id, metrics in entries:
+                    if metrics is None:
+                        cursor = self._conn.execute(
+                            """
+                            UPDATE takes
+                            SET closest_metrics_ready=1
+                            WHERE id=? AND closest_metrics_ready=0
+                            """,
+                            (int(take_id),),
+                        )
+                    else:
+                        cursor = self._conn.execute(
+                            """
+                            UPDATE takes
+                            SET closest_distance_km=?,
+                                closest_altitude_ft=?,
+                                closest_metrics_ready=1
+                            WHERE id=?
+                              AND (
+                                closest_distance_km IS NULL
+                                OR ? < closest_distance_km
+                              )
+                            """,
+                            (
+                                metrics.distance_km,
+                                metrics.altitude_ft,
+                                int(take_id),
+                                metrics.distance_km,
+                            ),
+                        )
+                    changed.append(cursor.rowcount == 1)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return changed
 
     def insert_sbs_lines(self, take_id: int, records) -> None:
         if not records:
