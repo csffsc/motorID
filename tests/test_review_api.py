@@ -515,6 +515,41 @@ class ReviewApiTests(unittest.TestCase):
                 self.assertEqual(status, 400)
                 self.assertEqual(content_type, "application/json")
 
+    def test_seen_before_on_list_and_detail(self):
+        first = self.catalog.open_take("ac90a8", "2026-09-22T03:00:00+00:00", 4.0, 10000)
+        second = self.catalog.open_take("ac90a8", "2026-09-22T04:00:00+00:00", 4.0, 10000)
+        self.catalog.patch_audio(second, "recording_ac90a8.wav", 32000, 90, "USB", 0.5, 0.25)
+        anonymous = self.catalog.open_take("a12ae4", "2026-09-22T05:00:00+00:00", 4.0, 10000)
+        self.catalog.upsert_derived(anonymous, {**_derived_row(), "addr_non_icao": 1})
+        plain = self.catalog.open_take("a12ae4", "2026-09-22T06:00:00+00:00", 4.0, 10000)
+        repeat = self.catalog.open_take("a12ae4", "2026-09-22T07:00:00+00:00", 4.0, 10000)
+        self.catalog.upsert_derived(repeat, {**_derived_row(), "addr_non_icao": 1})
+
+        status, body, _ = self.request("GET", "/takes?limit=10")
+        self.assertEqual(status, 200)
+        listed = {row["id"]: row for row in json.loads(body)["takes"]}
+        self.assertFalse(listed[first]["seen_before"])
+        self.assertEqual(listed[first]["prior_count"], 0)
+        self.assertIsNone(listed[first]["prior_started_at"])
+        self.assertTrue(listed[second]["seen_before"])
+        self.assertEqual(listed[second]["prior_count"], 1)
+        self.assertEqual(listed[second]["prior_started_at"], "2026-09-22T03:00:00+00:00")
+        self.assertEqual(listed[second]["audio_duration_s"], 90)
+        self.assertEqual(listed[second]["wav_path"], "recording_ac90a8.wav")
+        self.assertFalse(listed[anonymous]["seen_before"])
+        self.assertFalse(listed[plain]["seen_before"])
+        self.assertEqual(listed[plain]["prior_count"], 0)
+        self.assertFalse(listed[repeat]["seen_before"])
+        self.assertEqual(listed[repeat]["prior_count"], 0)
+
+        status, body, _ = self.request("GET", f"/takes/{second}")
+        self.assertEqual(status, 200)
+        detail = json.loads(body)
+        self.assertTrue(detail["seen_before"])
+        self.assertEqual(detail["prior_count"], 1)
+        self.assertEqual(detail["prior_started_at"], "2026-09-22T03:00:00+00:00")
+        self.assertEqual(detail["audio_duration_s"], 90)
+
 
 if __name__ == "__main__":
     unittest.main()

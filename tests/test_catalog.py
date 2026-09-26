@@ -335,6 +335,74 @@ class CatalogSchemaTests(unittest.TestCase):
         self.assertNotEqual(first, second)
 
 
+class SeenBeforeTests(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.catalog = Catalog(os.path.join(self._dir.name, "motorid.sqlite"))
+
+    def tearDown(self):
+        self.catalog.close()
+        self._dir.cleanup()
+
+    def test_earlier_stable_hex_sets_count_and_previous_time(self):
+        first = self.catalog.open_take("ac90a8", "2026-09-22T03:00:00+00:00", 4.0, 10000)
+        second = self.catalog.open_take("AC90A8", "2026-09-22T04:00:00+00:00", 4.0, 10000)
+        third = self.catalog.open_take("ac90a8", "2026-09-22T05:00:00+00:00", 4.0, 10000)
+        other = self.catalog.open_take("a12ae4", "2026-09-22T06:00:00+00:00", 4.0, 10000)
+
+        earliest = self.catalog.review_row(first)
+        self.assertFalse(earliest["seen_before"])
+        self.assertEqual(earliest["prior_count"], 0)
+        self.assertIsNone(earliest["prior_started_at"])
+
+        middle = self.catalog.review_row(second)
+        self.assertTrue(middle["seen_before"])
+        self.assertEqual(middle["prior_count"], 1)
+        self.assertEqual(middle["prior_started_at"], "2026-09-22T03:00:00+00:00")
+
+        latest = self.catalog.review_row(third)
+        self.assertTrue(latest["seen_before"])
+        self.assertEqual(latest["prior_count"], 2)
+        self.assertEqual(latest["prior_started_at"], "2026-09-22T04:00:00+00:00")
+        self.assertEqual(self.catalog.take(third)["fence_radius_km"], 4.0)
+        self.assertEqual(self.catalog.take(third)["altitude_breach_ft"], 10000)
+        self.assertIsNone(self.catalog.take(third)["wav_path"])
+        self.assertIsNone(self.catalog.take(third)["audio_duration_s"])
+
+        listed = self.catalog.list_review_rows(1)
+        self.assertEqual(listed[0]["id"], other)
+        self.assertFalse(listed[0]["seen_before"])
+        limited = self.catalog.list_review_rows(2)
+        self.assertEqual(limited[1]["id"], third)
+        self.assertEqual(limited[1]["prior_count"], 2)
+        self.assertEqual(limited[1]["prior_started_at"], "2026-09-22T04:00:00+00:00")
+
+    def test_non_icao_and_unstable_hex_are_not_seen_before(self):
+        self.catalog.open_take("ac90a8", "2026-09-22T03:00:00+00:00", 4.0, 10000)
+        non_icao = self.catalog.open_take("ac90a8", "2026-09-22T04:00:00+00:00", 4.0, 10000)
+        self.catalog.upsert_derived(non_icao, {"addr_non_icao": 1})
+        stable = self.catalog.open_take("ac90a8", "2026-09-22T05:00:00+00:00", 4.0, 10000)
+        self.catalog.upsert_derived(stable, {"addr_non_icao": 0})
+
+        hidden = self.catalog.review_row(non_icao)
+        self.assertFalse(hidden["seen_before"])
+        self.assertEqual(hidden["prior_count"], 0)
+        self.assertIsNone(hidden["prior_started_at"])
+
+        visible = self.catalog.review_row(stable)
+        self.assertTrue(visible["seen_before"])
+        self.assertEqual(visible["prior_count"], 1)
+        self.assertEqual(visible["prior_started_at"], "2026-09-22T03:00:00+00:00")
+
+        for hex_code in ("not-a-hex", "~ac90a8", "abc12", "abcdefg"):
+            self.catalog.open_take(hex_code, "t1", 4.0, 10000)
+            again = self.catalog.open_take(hex_code, "t2", 4.0, 10000)
+            row = self.catalog.review_row(again)
+            self.assertFalse(row["seen_before"], hex_code)
+            self.assertEqual(row["prior_count"], 0, hex_code)
+            self.assertIsNone(row["prior_started_at"], hex_code)
+
+
 class AudioStdoutTests(unittest.TestCase):
     def test_relative_wav_path_mean_range_and_rate(self):
         stdout = (
