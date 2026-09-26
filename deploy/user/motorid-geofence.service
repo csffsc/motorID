@@ -1,0 +1,15 @@
+[Unit]
+Description=motorID geofence recorder
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Code/motorID
+ExecStart=%h/Code/motorID/.venv/bin/python geofence.py
+Environment=PYTHONUNBUFFERED=1
+Environment=MOTORID_AUDIO_DEVICE=USB
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

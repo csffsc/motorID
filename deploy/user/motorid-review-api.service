@@ -1,0 +1,14 @@
+[Unit]
+Description=motorID review API and visual console
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Code/motorID
+ExecStart=%h/Code/motorID/.venv/bin/python review_api.py
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
