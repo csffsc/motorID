@@ -16,7 +16,13 @@ from urllib.error import HTTPError
 import geofence
 from adsbdb import aircraft_url, apply_aircraft, classify_response, enabled, fetch_aircraft
 from catalog import Catalog
-from faa_registry import build, decode_engine_type, lookup, resolve_faa_db_path
+from faa_registry import (
+    build,
+    decode_engine_type,
+    faa_db_destination,
+    lookup,
+    resolve_faa_db_path,
+)
 from type_designator import load_type_table
 
 from tests.sbs_lines import msg1, msg3
@@ -203,11 +209,23 @@ class FaaIndexTests(unittest.TestCase):
 
     def test_resolve_faa_db_path(self):
         with tempfile.TemporaryDirectory() as folder:
+            fallback = os.path.join(folder, "faa_registry.sqlite")
+            self.assertEqual(resolve_faa_db_path(environ={}, cwd=folder), fallback)
             self.assertEqual(
-                resolve_faa_db_path(environ={}, cwd=folder),
-                os.path.join(folder, "faa_registry.sqlite"),
+                resolve_faa_db_path(environ={"MOTORID_FAA_DB": "  "}, cwd=folder),
+                fallback,
             )
             custom = os.path.join(folder, "custom.sqlite")
+            self.assertEqual(
+                faa_db_destination(environ={"MOTORID_FAA_DB": custom}, cwd=folder),
+                custom,
+            )
+            self.assertEqual(
+                resolve_faa_db_path(environ={"MOTORID_FAA_DB": custom}, cwd=folder),
+                fallback,
+            )
+            with open(custom, "wb") as handle:
+                handle.write(b"")
             self.assertEqual(
                 resolve_faa_db_path(environ={"MOTORID_FAA_DB": custom}, cwd=folder),
                 custom,

@@ -95,14 +95,29 @@ INSERT INTO faa_aircraft (
 """
 
 
-def resolve_faa_db_path(environ=None, cwd=None) -> str:
-    """MOTORID_FAA_DB if set, otherwise faa_registry.sqlite in cwd."""
+def faa_db_destination(environ=None, cwd=None) -> str:
+    """Where build writes. MOTORID_FAA_DB when set, otherwise faa_registry.sqlite in cwd."""
     env = os.environ if environ is None else environ
+    base = os.getcwd() if cwd is None else cwd
     raw = env.get("MOTORID_FAA_DB")
     if raw is not None and str(raw).strip():
         return str(raw).strip()
-    base = os.getcwd() if cwd is None else cwd
     return os.path.join(base, "faa_registry.sqlite")
+
+
+def resolve_faa_db_path(environ=None, cwd=None) -> str:
+    """Index to open. MOTORID_FAA_DB when that file exists, otherwise the cwd copy.
+
+    The geofence service sets MOTORID_FAA_DB to the SSD index. A missing file
+    means that disk is not connected, so lookup uses the working directory.
+    """
+    env = os.environ if environ is None else environ
+    base = os.getcwd() if cwd is None else cwd
+    fallback = os.path.join(base, "faa_registry.sqlite")
+    chosen = faa_db_destination(environ=env, cwd=base)
+    if chosen != fallback and os.path.isfile(chosen):
+        return chosen
+    return fallback
 
 
 def decode_engine_type(code):
@@ -177,7 +192,7 @@ def main(argv=None) -> int:
     build_cmd.add_argument("zip_path")
     build_cmd.add_argument("--db", dest="db_path", default=None)
     args = parser.parse_args(argv)
-    db_path = args.db_path or resolve_faa_db_path()
+    db_path = args.db_path or faa_db_destination()
     try:
         count = build(args.zip_path, db_path)
     except (OSError, ValueError, zipfile.BadZipFile) as exc:

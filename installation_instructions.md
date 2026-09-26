@@ -174,7 +174,13 @@ Build the index yourself. A take does not download it, and the tests do not eith
 python -m faa_registry build path/to/ReleasableAircraft.zip
 ```
 
-That writes `faa_registry.sqlite` in the cwd. `MOTORID_FAA_DB` selects another path. Copy the sqlite file to the Pi; the Pi does not need the zip. The join key is the Mode S hex (`takes.icao24`). A callsign such as `DAL2614` is never the key.
+That writes `faa_registry.sqlite` in the cwd. On the Pi, build it on the SSD:
+
+```bash
+python -m faa_registry build path/to/ReleasableAircraft.zip --db /mnt/ssd/motorID_data/faa_registry.sqlite
+```
+
+`motorid-geofence.service` sets `MOTORID_FAA_DB` to that SSD path. When the file is there, the join uses it. When the SSD is not connected, the join uses `faa_registry.sqlite` in the working directory. The Pi does not need the zip. The join key is the Mode S hex (`takes.icao24`). A callsign such as `DAL2614` is never the key.
 
 If that index file is missing, recording still runs. Derived make/model stay on `aircraft.json` `t` plus the type table.
 
