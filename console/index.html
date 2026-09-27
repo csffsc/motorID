@@ -1348,6 +1348,11 @@ function fitZoom(box, zmin, zmax, width, height) {
       break;
     }
   }
+  // The deepest published zoom is for the wheel. A short track plus the fence
+  // still fits there, which frames the site too tightly on first open. Stop
+  // the automatic fit one step shallower. A lower imagery cap is left alone.
+  const publishedMax = ZOOMS[state.basemap][1];
+  if (chosen === publishedMax && chosen > zmin) chosen -= 1;
   return chosen;
 }
 
