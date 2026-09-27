@@ -17,11 +17,14 @@ import geofence
 from adsbdb import aircraft_url, apply_aircraft, classify_response, enabled, fetch_aircraft
 from catalog import Catalog
 from faa_registry import (
+    backfill,
+    backfill_photos,
     build,
     decode_engine_type,
     faa_db_destination,
     lookup,
     resolve_faa_db_path,
+    SSD_FAA_DB,
 )
 from type_designator import load_type_table
 
@@ -210,9 +213,17 @@ class FaaIndexTests(unittest.TestCase):
     def test_resolve_faa_db_path(self):
         with tempfile.TemporaryDirectory() as folder:
             fallback = os.path.join(folder, "faa_registry.sqlite")
-            self.assertEqual(resolve_faa_db_path(environ={}, cwd=folder), fallback)
+            absent = os.path.join(folder, "no-ssd.sqlite")
             self.assertEqual(
-                resolve_faa_db_path(environ={"MOTORID_FAA_DB": "  "}, cwd=folder),
+                resolve_faa_db_path(environ={}, cwd=folder, ssd_path=absent),
+                fallback,
+            )
+            self.assertEqual(
+                resolve_faa_db_path(
+                    environ={"MOTORID_FAA_DB": "  "},
+                    cwd=folder,
+                    ssd_path=absent,
+                ),
                 fallback,
             )
             custom = os.path.join(folder, "custom.sqlite")
@@ -221,15 +232,59 @@ class FaaIndexTests(unittest.TestCase):
                 custom,
             )
             self.assertEqual(
-                resolve_faa_db_path(environ={"MOTORID_FAA_DB": custom}, cwd=folder),
+                resolve_faa_db_path(
+                    environ={"MOTORID_FAA_DB": custom},
+                    cwd=folder,
+                    ssd_path=absent,
+                ),
                 fallback,
             )
             with open(custom, "wb") as handle:
                 handle.write(b"")
             self.assertEqual(
-                resolve_faa_db_path(environ={"MOTORID_FAA_DB": custom}, cwd=folder),
+                resolve_faa_db_path(
+                    environ={"MOTORID_FAA_DB": custom},
+                    cwd=folder,
+                    ssd_path=absent,
+                ),
                 custom,
             )
+            ssd = os.path.join(folder, "ssd.sqlite")
+            with open(ssd, "wb") as handle:
+                handle.write(b"")
+            self.assertEqual(
+                resolve_faa_db_path(environ={}, cwd=folder, ssd_path=ssd),
+                ssd,
+            )
+            self.assertEqual(
+                resolve_faa_db_path(
+                    environ={"MOTORID_FAA_DB": custom},
+                    cwd=folder,
+                    ssd_path=ssd,
+                ),
+                custom,
+            )
+            self.assertEqual(SSD_FAA_DB, "/mnt/ssd/motorID_data/faa_registry.sqlite")
+
+    def test_backfill_cli_stops_when_the_index_is_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            missing = os.path.join(folder, "missing.sqlite")
+            fallback = os.path.join(folder, "faa_registry.sqlite")
+            env = os.environ.copy()
+            env["MOTORID_FAA_DB"] = missing
+            env["PYTHONPATH"] = ROOT
+            env.pop("MOTORID_ADSBDB", None)
+            proc = subprocess.run(
+                [sys.executable, "-m", "faa_registry", "backfill"],
+                cwd=folder,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn(f"faa index missing: {fallback}", proc.stderr)
+            self.assertFalse(os.path.isfile(os.path.join(folder, "motorid.sqlite")))
 
     def test_missing_index_does_not_create_a_file(self):
         missing = os.path.join(self._dir.name, "absent.sqlite")
@@ -258,6 +313,98 @@ class DerivedJoinTests(unittest.TestCase):
             os.environ.pop("MOTORID_ADSBDB", None)
         else:
             os.environ["MOTORID_ADSBDB"] = self._old_adsb
+
+    def test_backfill_rewrites_closed_takes_from_the_faa_index(self):
+        os.environ["MOTORID_ADSBDB"] = "1"
+        first = self.catalog.open_take("a46310", "t1", 4.0, 10000)
+        second = self.catalog.open_take("A46310", "t2", 4.0, 10000)
+        self.catalog.upsert_derived(first, {"model": None, "engine_model": None})
+        self.catalog.upsert_derived(second, {"model": None, "engine_model": None})
+
+        def explode(_hex_code):
+            raise AssertionError("network")
+
+        self.catalog.adsbdb_fetch = explode
+        count, hits = backfill(self.catalog, TYPE_TABLE)
+        self.assertEqual((count, hits), (2, 2))
+        self.assertEqual(self.catalog.derived(first)["engine_model"], "CFM56-5B3/3")
+        self.assertEqual(self.catalog.derived(second)["model"], "A321-211")
+
+    def test_backfill_cli_reports_the_index_and_the_hits(self):
+        self.catalog.open_take("a46310", "t1", 4.0, 10000)
+        self.catalog.open_take("4007f2", "t2", 4.0, 10000)
+        catalog_path = os.path.join(self._dir.name, "motorid.sqlite")
+        env = os.environ.copy()
+        env["MOTORID_FAA_DB"] = self.db_path
+        env["MOTORID_DB"] = catalog_path
+        env["PYTHONPATH"] = ROOT
+        env.pop("MOTORID_ADSBDB", None)
+        proc = subprocess.run(
+            [sys.executable, "-m", "faa_registry", "backfill"],
+            cwd=self._dir.name,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(f"faa index: {self.db_path}", proc.stdout)
+        self.assertIn(f"catalog: {catalog_path}", proc.stdout)
+        self.assertIn("rewrote 2 takes, 1 registry hit", proc.stdout)
+        stored = {row_id: self.catalog.derived(row_id) for row_id in (1, 2)}
+        self.assertEqual(stored[1]["model"], "A321-211")
+        self.assertEqual(stored[1]["registry_hit"], 1)
+        self.assertEqual(stored[2]["registry_hit"], 0)
+
+    def test_photo_backfill_fetches_an_faa_hit_once(self):
+        self.catalog.open_take("a46310", "t1", 4.0, 10000)
+        self.catalog.open_take("a46310", "t2", 4.0, 10000)
+        calls = []
+
+        def fetch(hex_code):
+            calls.append(hex_code)
+            return {
+                "hit": True,
+                "aircraft": {
+                    "url_photo": "https://example.test/n382dn.jpg",
+                    "type": "A321 211SL",
+                },
+            }
+
+        fetched, skipped = backfill_photos(self.catalog, fetch)
+        self.assertEqual((fetched, skipped), (1, 0))
+        self.assertEqual(calls, ["a46310"])
+        again, skipped_again = backfill_photos(self.catalog, fetch)
+        self.assertEqual((again, skipped_again), (0, 1))
+        self.assertEqual(len(calls), 1)
+        os.environ["MOTORID_ADSBDB"] = "1"
+        self.assertEqual(backfill(self.catalog, TYPE_TABLE)[0], 2)
+        self.assertEqual(
+            self.catalog.derived(self.catalog.take_ids()[0])["enthusiast_type"],
+            "SL",
+        )
+
+    def test_photo_backfill_skips_non_icao_and_retries_transient_failure(self):
+        hidden = self.catalog.open_take("ac90a8", "t1", 4.0, 10000)
+        self.catalog.upsert_derived(hidden, {"addr_non_icao": 1})
+        self.catalog.open_take("not-a-hex", "t2", 4.0, 10000)
+        self.catalog.open_take("~ac90a8", "t3", 4.0, 10000)
+        calls = []
+
+        def fetch(hex_code):
+            calls.append(hex_code)
+            return None
+
+        fetched, skipped = backfill_photos(self.catalog, fetch)
+        self.assertEqual((fetched, skipped, calls), (0, 0, []))
+
+        self.catalog.open_take("a46310", "t4", 4.0, 10000)
+        fetched, skipped = backfill_photos(self.catalog, fetch)
+        self.assertEqual((fetched, skipped), (0, 0))
+        self.assertEqual(calls, ["a46310"])
+        self.assertIsNone(self.catalog.cached_aircraft("a46310"))
+        backfill_photos(self.catalog, fetch)
+        self.assertEqual(calls, ["a46310", "a46310"])
 
     def _take(self, icao24, snapshot, callsign="DAL2614"):
         take_id = self.catalog.open_take(icao24, "t", 4.0, 10000)
