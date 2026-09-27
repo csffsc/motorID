@@ -128,7 +128,16 @@ MOTORID_TIME_ZONE=UTC .venv/bin/python review_api.py
 An invalid `MOTORID_TIME_ZONE` stops the review API with a configuration
 error instead of silently showing the wrong time.
 
-The page lists takes, draws each ADS-B position and the path between them, and plays the WAV. The chart toggle is FAA sectional, FAA IFR enroute low, or a plain plot. Chart tiles load in the browser from `tiles.arcgis.com`.
+The page lists takes, draws each ADS-B position and the path between them, and plays the WAV. The chart toggle is FAA sectional, FAA IFR enroute low, OpenStreetMap streets, or a plain plot. The browser asks the review API for tiles, so a laptop forwarded to the Pi does not need its own route to the chart servers.
+
+Download sectional and IFR low once, for 30 km around `config.yaml`, at the same zooms the console uses (sectional 8–12, IFR 7–12). When `/mnt/ssd/motorID_data` is mounted, the files go there. A missing tile is fetched once while the network works and then kept. `MOTORID_CHART_FETCH=0` serves only what is already on disk.
+
+```bash
+cd /home/sdr/Code/motorID
+.venv/bin/python -m chart_tiles
+```
+
+Streets use the same zoom band as the sectional. The public OpenStreetMap tile server does not allow a bulk download, so those tiles are saved as you view them and then stay on disk. The credit line stays on the map.
 
 The Filtered flights checkbox draws the current filtered list as fitted lines. Choosing a line opens that take's audio and characteristics. The checkbox starts off. No new setting or migration is required.
 

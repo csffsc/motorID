@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import chart_tiles
 from catalog import DATA_RECORDING_DIR, Catalog, resolve_db_path
 from console_tracks import (
     Pcm16Wav,
@@ -183,6 +184,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
         parts, query = _split(self.path)
         if not parts:
             self._page()
+            return
+        if len(parts) == 5 and parts[0] == "tiles":
+            self._tile(parts[1], parts[2], parts[3], parts[4])
             return
         if parts == ["tracks"]:
             self._tracks(query)
@@ -428,12 +432,23 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return None
         return payload
 
-    def _bytes(self, status: int, body: bytes, content_type: str) -> None:
+    def _bytes(self, status: int, body: bytes, content_type: str, headers=None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if headers:
+            for key, value in headers.items():
+                self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
+
+    def _tile(self, service: str, z_text: str, y_text: str, x_text: str) -> None:
+        opened = chart_tiles.open_tile(service, z_text, y_text, x_text)
+        if opened is None:
+            self._json(404, {"error": "tile not found"})
+            return
+        body, content_type = opened
+        self._bytes(200, body, content_type, {"Cache-Control": "public, max-age=86400"})
 
     def _json(self, status: int, payload) -> None:
         self._bytes(status, json.dumps(payload).encode("utf-8"), "application/json")
