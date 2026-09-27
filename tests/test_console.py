@@ -602,6 +602,9 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("function isChartTile", text)
         self.assertIn("0xff", text)
         self.assertIn("0xd8", text)
+        self.assertIn("function fitZoom", text)
+        self.assertIn("const publishedMax = ZOOMS[state.basemap][1]", text)
+        self.assertIn("if (chosen === publishedMax && chosen > zmin) chosen -= 1", text)
 
     def test_page_restores_complete_filters_with_closest_bounds(self):
         status, body, _ = self.request("GET", "/")
