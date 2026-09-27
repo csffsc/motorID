@@ -68,7 +68,7 @@
     cursor: pointer;
   }
   #open-filter[data-active="true"], #path-filter[data-active="true"] { background: #1c1915; color: #fffdf8; }
-  #path-filter { position: absolute; top: 10px; right: 10px; }
+  #path-filter { position: absolute; top: 8px; right: 0; }
   #takes { list-style: none; margin: 0; padding: 0; overflow: auto; }
   #takes li.take-row { display: flex; align-items: stretch; }
   #takes .plot-path { flex: none; width: 18px; height: 18px; margin: 14px 0 0 10px; }
@@ -117,16 +117,16 @@
   #stage { display: grid; grid-template-rows: auto 1fr auto; min-width: 0; min-height: 0; }
   #chart { position: relative; min-width: 0; min-height: 0; }
   #path-band {
-    position: absolute;
-    z-index: 1;
-    top: 0;
-    left: 0;
-    right: 0;
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
     display: grid;
     grid-template-columns: 1fr 1fr 1fr;
-    background: rgba(255, 253, 248, 0.94);
-    border-bottom: 3px solid var(--line);
-    padding-right: 84px;
+    align-items: start;
+    margin-left: 6px;
+    padding-left: 12px;
+    padding-right: 72px;
+    border-left: 1px solid var(--line);
   }
   #path-band[hidden] { display: none; }
   .path-division {
@@ -170,7 +170,7 @@
   }
   #toolbar {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 12px 18px;
     align-items: center;
     padding: 8px 12px;
@@ -331,43 +331,43 @@
         <label><input type="checkbox" id="high-airways"> Jet and Q</label>
       </fieldset>
       <label><input type="checkbox" id="show-filtered-lines"> Filtered flights</label>
+      <div id="path-band" hidden>
+        <div class="path-division">
+          <span class="path-label">Time</span>
+          <span class="path-numbers" id="path-time"></span>
+          <div class="when-row">
+            <label class="stack">From <input id="filter-path-from" form="filter-form" type="date"></label>
+            <label class="stack">To <input id="filter-path-to" form="filter-form" type="date"></label>
+          </div>
+        </div>
+        <div class="path-division">
+          <span class="path-label">Elevation</span>
+          <span class="path-numbers" id="path-elevation"></span>
+          <div class="when-row">
+            <label class="stack">At least (ft)
+              <input id="filter-path-elevation-min" form="filter-form" type="number" min="0" step="any">
+            </label>
+            <label class="stack">At most (ft)
+              <input id="filter-path-elevation-max" form="filter-form" type="number" min="0" step="any">
+            </label>
+          </div>
+        </div>
+        <div class="path-division">
+          <span class="path-label">Position</span>
+          <span class="path-numbers" id="path-position"></span>
+          <div class="when-row">
+            <label class="stack">Distance at least (km)
+              <input id="filter-distance-min" form="filter-form" type="number" min="0" step="any">
+            </label>
+            <label class="stack">Distance at most (km)
+              <input id="filter-distance-max" form="filter-form" type="number" min="0" step="any">
+            </label>
+          </div>
+        </div>
+        <button type="button" id="path-filter">Filter</button>
+      </div>
     </div>
     <div id="chart">
-    <div id="path-band" hidden>
-      <div class="path-division">
-        <span class="path-label">Time</span>
-        <span class="path-numbers" id="path-time"></span>
-        <div class="when-row">
-          <label class="stack">From <input id="filter-path-from" form="filter-form" type="date"></label>
-          <label class="stack">To <input id="filter-path-to" form="filter-form" type="date"></label>
-        </div>
-      </div>
-      <div class="path-division">
-        <span class="path-label">Elevation</span>
-        <span class="path-numbers" id="path-elevation"></span>
-        <div class="when-row">
-          <label class="stack">At least (ft)
-            <input id="filter-path-elevation-min" form="filter-form" type="number" min="0" step="any">
-          </label>
-          <label class="stack">At most (ft)
-            <input id="filter-path-elevation-max" form="filter-form" type="number" min="0" step="any">
-          </label>
-        </div>
-      </div>
-      <div class="path-division">
-        <span class="path-label">Position</span>
-        <span class="path-numbers" id="path-position"></span>
-        <div class="when-row">
-          <label class="stack">Distance at least (km)
-            <input id="filter-distance-min" form="filter-form" type="number" min="0" step="any">
-          </label>
-          <label class="stack">Distance at most (km)
-            <input id="filter-distance-max" form="filter-form" type="number" min="0" step="any">
-          </label>
-        </div>
-      </div>
-      <button type="button" id="path-filter">Filter</button>
-    </div>
     <canvas id="map"></canvas>
     </div>
     <p id="credit"></p>
@@ -1159,15 +1159,18 @@ function formatLatLon(point) {
 
 function renderPathBand() {
   const band = document.getElementById("path-band");
+  const toolbar = document.getElementById("toolbar");
   const rollup = state.track && state.track.rollup;
   const detail = state.detail;
   if (!detail || !rollup) {
     band.hidden = true;
-    band.style.borderBottomColor = "";
+    toolbar.style.borderBottomColor = "";
+    toolbar.style.borderBottomWidth = "";
     return;
   }
   band.hidden = false;
-  band.style.borderBottomColor = flightColor(detail.id);
+  toolbar.style.borderBottomColor = flightColor(detail.id);
+  toolbar.style.borderBottomWidth = "3px";
   const time = rollup.time || {};
   const elevation = rollup.elevation || {};
   fillNumbers("path-time", [pathLengthClock(time.start, time.end)]);
