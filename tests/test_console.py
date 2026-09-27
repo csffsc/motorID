@@ -951,6 +951,8 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(status, 200)
         text = body.decode("utf-8")
         self.assertIn('id="path-band"', text)
+        toolbar = text[text.index('id="toolbar"'):text.index('id="chart"')]
+        self.assertIn('id="path-band"', toolbar)
         self.assertIn("grid-template-columns: 1fr 1fr 1fr", text)
         self.assertIn("font-size: 28px", text)
         self.assertIn("font-size: 13px", text)
