@@ -732,6 +732,37 @@ class Catalog:
             row = self._conn.execute("SELECT COUNT(*) FROM takes").fetchone()
         return int(row[0])
 
+    def take_ids(self) -> list[int]:
+        with self._lock:
+            rows = self._conn.execute("SELECT id FROM takes ORDER BY id").fetchall()
+        return [int(row["id"]) for row in rows]
+
+    def stable_icao_hexes(self) -> list[str]:
+        """Real 6-hex addresses. A missing derived row counts as ICAO."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT DISTINCT lower(trim(takes.icao24)) AS hex
+                FROM takes
+                LEFT JOIN derived ON derived.take_id = takes.id
+                WHERE COALESCE(derived.addr_non_icao, 0) = 0
+                  AND lower(trim(takes.icao24)) GLOB
+                    '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+                ORDER BY hex
+                """
+            ).fetchall()
+        return [str(row["hex"]) for row in rows]
+
+    def cached_aircraft(self, hex_code: str) -> dict | None:
+        cached = self._adsbdb_cached(str(hex_code or "").strip().lower())
+        if not isinstance(cached, dict) or not cached.get("hit"):
+            return None
+        aircraft = cached.get("aircraft")
+        return aircraft if isinstance(aircraft, dict) else None
+
+    def has_adsbdb_cache(self, hex_code: str) -> bool:
+        return self._adsbdb_cached(str(hex_code or "").strip().lower()) is not None
+
     def list_review_rows(self, limit: int):
         with self._lock:
             rows = self._conn.execute(

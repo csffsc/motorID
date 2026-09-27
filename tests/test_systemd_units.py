@@ -3,6 +3,8 @@
 import os
 import unittest
 
+from catalog import DATA_RECORDING_DIR
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UNIT_DIR = os.path.join(ROOT, "deploy", "user")
 GEOFENCE = "motorid-geofence.service"
@@ -50,6 +52,10 @@ class SystemdUnitTests(unittest.TestCase):
         self.assertEqual(service["WorkingDirectory"], [WORKDIR])
         self.assertEqual(service["ExecStart"], [f"{PYTHON} geofence.py"])
         self.assertIn("MOTORID_AUDIO_DEVICE=USB", service["Environment"])
+        self.assertIn(
+            f"MOTORID_FAA_DB={DATA_RECORDING_DIR}/faa_registry.sqlite",
+            service["Environment"],
+        )
         self.assertEqual(service["Restart"], ["on-failure"])
         self.assertEqual(unit["Install"]["WantedBy"], ["default.target"])
         blob = read_unit(GEOFENCE)

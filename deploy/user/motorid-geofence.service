@@ -8,6 +8,7 @@ WorkingDirectory=%h/Code/motorID
 ExecStart=%h/Code/motorID/.venv/bin/python geofence.py
 Environment=PYTHONUNBUFFERED=1
 Environment=MOTORID_AUDIO_DEVICE=USB
+Environment=MOTORID_FAA_DB=/mnt/ssd/motorID_data/faa_registry.sqlite
 Restart=on-failure
 RestartSec=5
 
