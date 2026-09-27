@@ -183,7 +183,27 @@ Build the index yourself. A take does not download it, and the tests do not eith
 python -m faa_registry build path/to/ReleasableAircraft.zip
 ```
 
-That writes `faa_registry.sqlite` in the cwd. `MOTORID_FAA_DB` selects another path. Copy the sqlite file to the Pi; the Pi does not need the zip. The join key is the Mode S hex (`takes.icao24`). A callsign such as `DAL2614` is never the key.
+That writes `faa_registry.sqlite` in the cwd. On the Pi, build it on the SSD:
+
+```bash
+python -m faa_registry build path/to/ReleasableAircraft.zip --db /mnt/ssd/motorID_data/faa_registry.sqlite
+```
+
+`motorid-geofence.service` sets `MOTORID_FAA_DB` to that SSD path. When the file is there, the join uses it. When the SSD is not connected, the join uses `faa_registry.sqlite` in the working directory. The Pi does not need the zip. The join key is the Mode S hex (`takes.icao24`). A callsign such as `DAL2614` is never the key.
+
+Stop the recorder, then rewrite takes that already closed. Run this from the repo so the catalog is the same `motorid.sqlite` the review API reads. A shell does not inherit `MOTORID_FAA_DB` from the geofence unit. When `/mnt/ssd/motorID_data/faa_registry.sqlite` is mounted, backfill opens that file. When it is not, set the variable or use `faa_registry.sqlite` in the working directory. A missing index prints `faa index missing` and does not rewrite takes.
+
+```bash
+cd /home/sdr/Code/motorID
+systemctl --user stop motorid-geofence.service
+MOTORID_FAA_DB=/mnt/ssd/motorID_data/faa_registry.sqlite \
+  .venv/bin/python -m faa_registry backfill
+systemctl --user start motorid-geofence.service
+```
+
+The line it prints, `rewrote N takes, M registry hits`, is the check. `M` is how many takes matched the US FAA index. A hex outside `a00000`–`afffff`, such as a British Airways flight, stays unmatched. Refresh the console and open one of the `a…` takes.
+
+`MOTORID_ADSBDB=1 MOTORID_FAA_DB=/mnt/ssd/motorID_data/faa_registry.sqlite .venv/bin/python -m faa_registry backfill --photos` also caches one aircraft record per stable hex, including the photo URLs. It does not call `?callsign=` and does not store flight routes. Without `MOTORID_ADSBDB=1`, `--photos` still rewrites the FAA fields and skips the network.
 
 If that index file is missing, recording still runs. Derived make/model stay on `aircraft.json` `t` plus the type table.
 

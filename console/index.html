@@ -231,7 +231,8 @@
   button.verdict[aria-pressed="true"] { outline: 3px solid var(--ink); outline-offset: -3px; }
   #detail h2 { margin: 0 0 8px; font-size: 22px; }
   #detail p { margin: 4px 0; font-size: 18px; }
-  #detail-stcs p { margin: 4px 0; }
+    #detail-stcs p { margin: 4px 0; }
+    #detail-photo img { display: block; max-width: 100%; height: auto; margin: 8px 0; }
   #download-wav {
     display: block;
     width: 100%;
@@ -374,6 +375,8 @@
   <section id="detail">
     <h2 id="detail-title">No take selected</h2>
     <p id="detail-meta"></p>
+    <p id="detail-identity"></p>
+    <div id="detail-photo"></div>
     <p id="detail-seen"></p>
     <p id="detail-flight"></p>
     <div id="detail-stcs"></div>
@@ -548,6 +551,19 @@ async function getJson(path) {
 function takeLabel(row) {
   const type = [row.manufacturer, row.model, row.icao_type].filter(Boolean).join(" ");
   return type || row.icao24;
+}
+
+function identityLine(detail) {
+  const bits = [];
+  if (detail.serial_number) bits.push("serial " + detail.serial_number);
+  if (detail.n_engines != null && detail.n_engines !== "") {
+    bits.push(detail.n_engines + " engines");
+  }
+  if (detail.engine_type) bits.push(detail.engine_type);
+  if (detail.engine_horsepower != null) bits.push(detail.engine_horsepower + " hp");
+  if (detail.engine_thrust_lb != null) bits.push(detail.engine_thrust_lb + " lb");
+  if (detail.tc_data_sheet) bits.push(detail.tc_data_sheet);
+  return bits.join(" · ");
 }
 
 function seenBeforeLabel(row) {
@@ -1041,6 +1057,8 @@ function renderDetail() {
   const detail = state.detail;
   const title = document.getElementById("detail-title");
   const meta = document.getElementById("detail-meta");
+  const identity = document.getElementById("detail-identity");
+  const photo = document.getElementById("detail-photo");
   const seen = document.getElementById("detail-seen");
   const flightLine = document.getElementById("detail-flight");
   const stcs = document.getElementById("detail-stcs");
@@ -1054,6 +1072,8 @@ function renderDetail() {
     card.style.borderLeftColor = "";
     title.textContent = "No take selected";
     meta.textContent = "";
+    identity.textContent = "";
+    photo.replaceChildren();
     seen.textContent = "";
     flightLine.textContent = "";
     note.textContent = "";
@@ -1075,6 +1095,22 @@ function renderDetail() {
     formatTakeTime(detail.started_at)
   ].filter(Boolean);
   meta.textContent = bits.join(" · ");
+  identity.textContent = identityLine(detail);
+  photo.replaceChildren();
+  const thumb = detail.url_photo_thumbnail;
+  if (thumb) {
+    const img = document.createElement("img");
+    img.src = thumb;
+    img.alt = detail.reg || detail.icao24 || "Aircraft";
+    if (detail.url_photo) {
+      const link = document.createElement("a");
+      link.href = detail.url_photo;
+      link.append(img);
+      photo.append(link);
+    } else {
+      photo.append(img);
+    }
+  }
   seen.textContent = seenBeforeLabel(detail);
   const track = state.track;
   const flight = track && track.flight;

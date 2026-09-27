@@ -547,6 +547,38 @@ class ReviewApiTests(unittest.TestCase):
             else:
                 os.environ["MOTORID_CHART_FETCH"] = previous_fetch
 
+    def test_detail_includes_cached_photo_urls(self):
+        take_id = self.catalog.open_take("a46310", "t", 4.0, 10000)
+        self.catalog.upsert_derived(take_id, _derived_row())
+        self.catalog._adsbdb_store(
+            "a46310",
+            {
+                "hit": True,
+                "aircraft": {
+                    "url_photo": "https://example.test/n382dn.jpg",
+                    "url_photo_thumbnail": "https://example.test/n382dn-thumb.jpg",
+                },
+            },
+        )
+        status, body, _ = self.request("GET", f"/takes/{take_id}")
+        self.assertEqual(status, 200)
+        detail = json.loads(body)
+        self.assertEqual(detail["url_photo"], "https://example.test/n382dn.jpg")
+        self.assertEqual(detail["url_photo_thumbnail"], "https://example.test/n382dn-thumb.jpg")
+
+        bare = self.catalog.open_take("abc123", "t2", 4.0, 10000)
+        status, body, _ = self.request("GET", f"/takes/{bare}")
+        detail = json.loads(body)
+        self.assertIsNone(detail["url_photo"])
+        self.assertIsNone(detail["url_photo_thumbnail"])
+
+        self.catalog._adsbdb_store(
+            "abc123",
+            {"hit": True, "aircraft": {"url_photo": "javascript:alert(1)"}},
+        )
+        status, body, _ = self.request("GET", f"/takes/{bare}")
+        self.assertIsNone(json.loads(body)["url_photo"])
+
     def test_seen_before_on_list_and_detail(self):
         first = self.catalog.open_take("ac90a8", "2026-09-22T03:00:00+00:00", 4.0, 10000)
         second = self.catalog.open_take("ac90a8", "2026-09-22T04:00:00+00:00", 4.0, 10000)

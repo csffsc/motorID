@@ -150,11 +150,24 @@ def _summary(row: dict) -> dict:
     }
 
 
-def _detail(row: dict, stcs=None) -> dict:
+def _http_url(value):
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    lowered = text.lower()
+    if lowered.startswith("https://") or lowered.startswith("http://"):
+        return text
+    return None
+
+
+def _detail(row: dict, stcs=None, aircraft=None) -> dict:
     body = _summary(row)
     body["reviewed_at"] = row["reviewed_at"]
     body["enthusiast_type"] = row.get("enthusiast_type")
     body["stcs"] = [] if stcs is None else stcs
+    photo = aircraft if isinstance(aircraft, dict) else {}
+    body["url_photo"] = _http_url(photo.get("url_photo"))
+    body["url_photo_thumbnail"] = _http_url(photo.get("url_photo_thumbnail"))
     return body
 
 
@@ -269,7 +282,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if row is None:
             self._json(404, {"error": "take not found"})
             return
-        self._json(200, _detail(row, self.catalog.stcs_for_hex(row["icao24"])))
+        aircraft = self.catalog.cached_aircraft(row["icao24"])
+        self._json(200, _detail(row, self.catalog.stcs_for_hex(row["icao24"]), aircraft))
 
     def _sbs(self, take_id: int) -> None:
         if self.catalog.review_row(take_id) is None:

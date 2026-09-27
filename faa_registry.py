@@ -15,6 +15,9 @@ import sqlite3
 import sys
 import zipfile
 
+from adsbdb import enabled as adsbdb_enabled
+from adsbdb import fetch_aircraft
+
 _MASTER = "MASTER.txt"
 _ACFTREF = "ACFTREF.txt"
 _ENGINE = "ENGINE.txt"
@@ -95,14 +98,42 @@ INSERT INTO faa_aircraft (
 """
 
 
-def resolve_faa_db_path(environ=None, cwd=None) -> str:
-    """MOTORID_FAA_DB if set, otherwise faa_registry.sqlite in cwd."""
+def faa_db_destination(environ=None, cwd=None) -> str:
+    """Where build writes. MOTORID_FAA_DB when set, otherwise faa_registry.sqlite in cwd."""
     env = os.environ if environ is None else environ
+    base = os.getcwd() if cwd is None else cwd
     raw = env.get("MOTORID_FAA_DB")
     if raw is not None and str(raw).strip():
         return str(raw).strip()
-    base = os.getcwd() if cwd is None else cwd
     return os.path.join(base, "faa_registry.sqlite")
+
+
+# Same folder as catalog.DATA_RECORDING_DIR. Kept here so this module does not
+# import catalog while catalog imports lookup from here.
+SSD_FAA_DB = "/mnt/ssd/motorID_data/faa_registry.sqlite"
+
+
+def resolve_faa_db_path(environ=None, cwd=None, ssd_path=None) -> str:
+    """Index to open. The configured file when it exists, otherwise the SSD copy, then cwd.
+
+    The geofence unit sets MOTORID_FAA_DB. A shell does not inherit that, so an
+    unset variable still opens the SSD index when that file is connected. A
+    missing file means that disk is not mounted, so lookup uses the working
+    directory. ssd_path is the candidate to stat; tests pass a temporary file.
+    """
+    env = os.environ if environ is None else environ
+    base = os.getcwd() if cwd is None else cwd
+    fallback = os.path.join(base, "faa_registry.sqlite")
+    raw = env.get("MOTORID_FAA_DB")
+    if raw is not None and str(raw).strip():
+        chosen = str(raw).strip()
+        if os.path.isfile(chosen):
+            return chosen
+        return fallback
+    ssd = SSD_FAA_DB if ssd_path is None else ssd_path
+    if ssd and os.path.isfile(ssd):
+        return ssd
+    return fallback
 
 
 def decode_engine_type(code):
@@ -170,20 +201,108 @@ def lookup(db_path, icao24):
     return _record(row)
 
 
+def backfill(catalog, type_table: dict) -> tuple[int, int]:
+    """Rewrite derived rows from the local FAA index and cached adsbdb data.
+
+    Does not call the network. Uses recompute_derived, which is cache-only.
+    Returns (takes rewritten, registry hits).
+    """
+    count = 0
+    hits = 0
+    for take_id in catalog.take_ids():
+        row = catalog.recompute_derived(take_id, type_table)
+        catalog.upsert_derived(take_id, row)
+        count += 1
+        if row.get("registry_hit"):
+            hits += 1
+    return count, hits
+
+
+def backfill_photos(catalog, fetch) -> tuple[int, int]:
+    """Fetch one adsbdb aircraft record per stable hex. Return (fetched, skipped).
+
+    A dict outcome is cached, including an authoritative miss. None is a
+    transient failure and is not stored, so a later run can retry that hex.
+    """
+    fetched = 0
+    skipped = 0
+    for hex_code in catalog.stable_icao_hexes():
+        if catalog.has_adsbdb_cache(hex_code):
+            skipped += 1
+            continue
+        outcome = fetch(hex_code)
+        if not isinstance(outcome, dict):
+            continue
+        catalog._adsbdb_store(hex_code, outcome)
+        fetched += 1
+    return fetched, skipped
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Build the offline FAA registry index")
     sub = parser.add_subparsers(dest="command", required=True)
     build_cmd = sub.add_parser("build", help="Load ReleasableAircraft.zip into sqlite")
     build_cmd.add_argument("zip_path")
     build_cmd.add_argument("--db", dest="db_path", default=None)
+    backfill_cmd = sub.add_parser(
+        "backfill",
+        help="Rewrite derived rows from the local FAA index",
+    )
+    backfill_cmd.add_argument(
+        "--photos",
+        action="store_true",
+        help="Cache one adsbdb aircraft record per stable hex when MOTORID_ADSBDB=1",
+    )
     args = parser.parse_args(argv)
-    db_path = args.db_path or resolve_faa_db_path()
+    if args.command == "build":
+        return _cmd_build(args)
+    if args.command == "backfill":
+        return _cmd_backfill(args)
+    print(f"faa_registry: unknown command {args.command}", file=sys.stderr)
+    return 2
+
+
+def _cmd_build(args) -> int:
+    db_path = args.db_path or faa_db_destination()
     try:
         count = build(args.zip_path, db_path)
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         print(f"faa_registry: {exc}", file=sys.stderr)
         return 1
     print(f"wrote {count} aircraft to {db_path}")
+    return 0
+
+
+def _cmd_backfill(args) -> int:
+    # catalog imports faa_registry.lookup, so Catalog is imported here to avoid a cycle at load.
+    from catalog import Catalog, resolve_db_path
+    from type_designator import load_type_table
+
+    index = resolve_faa_db_path()
+    catalog_path = resolve_db_path()
+    if not os.path.isfile(index):
+        print(f"faa index missing: {index}", file=sys.stderr)
+        print(
+            "Backfill did not rewrite takes. "
+            "Set MOTORID_FAA_DB to the SSD index, or put faa_registry.sqlite in this directory.",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"faa index: {index}")
+    print(f"catalog: {catalog_path}")
+    catalog = Catalog(catalog_path, faa_db_path=index)
+    try:
+        if args.photos:
+            if not adsbdb_enabled():
+                print("photos skipped; MOTORID_ADSBDB is off")
+            else:
+                fetched, skipped = backfill_photos(catalog, fetch_aircraft)
+                print(f"fetched {fetched} aircraft, skipped {skipped}")
+        count, hits = backfill(catalog, load_type_table())
+    finally:
+        catalog.close()
+    hit_word = "registry hit" if hits == 1 else "registry hits"
+    print(f"rewrote {count} takes, {hits} {hit_word}")
     return 0
 
 
