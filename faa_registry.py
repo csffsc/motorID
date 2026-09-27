@@ -108,18 +108,31 @@ def faa_db_destination(environ=None, cwd=None) -> str:
     return os.path.join(base, "faa_registry.sqlite")
 
 
-def resolve_faa_db_path(environ=None, cwd=None) -> str:
-    """Index to open. MOTORID_FAA_DB when that file exists, otherwise the cwd copy.
+# Same folder as catalog.DATA_RECORDING_DIR. Kept here so this module does not
+# import catalog while catalog imports lookup from here.
+SSD_FAA_DB = "/mnt/ssd/motorID_data/faa_registry.sqlite"
 
-    The geofence service sets MOTORID_FAA_DB to the SSD index. A missing file
-    means that disk is not connected, so lookup uses the working directory.
+
+def resolve_faa_db_path(environ=None, cwd=None, ssd_path=None) -> str:
+    """Index to open. The configured file when it exists, otherwise the SSD copy, then cwd.
+
+    The geofence unit sets MOTORID_FAA_DB. A shell does not inherit that, so an
+    unset variable still opens the SSD index when that file is connected. A
+    missing file means that disk is not mounted, so lookup uses the working
+    directory. ssd_path is the candidate to stat; tests pass a temporary file.
     """
     env = os.environ if environ is None else environ
     base = os.getcwd() if cwd is None else cwd
     fallback = os.path.join(base, "faa_registry.sqlite")
-    chosen = faa_db_destination(environ=env, cwd=base)
-    if chosen != fallback and os.path.isfile(chosen):
-        return chosen
+    raw = env.get("MOTORID_FAA_DB")
+    if raw is not None and str(raw).strip():
+        chosen = str(raw).strip()
+        if os.path.isfile(chosen):
+            return chosen
+        return fallback
+    ssd = SSD_FAA_DB if ssd_path is None else ssd_path
+    if ssd and os.path.isfile(ssd):
+        return ssd
     return fallback
 
 
@@ -188,17 +201,21 @@ def lookup(db_path, icao24):
     return _record(row)
 
 
-def backfill(catalog, type_table: dict) -> int:
+def backfill(catalog, type_table: dict) -> tuple[int, int]:
     """Rewrite derived rows from the local FAA index and cached adsbdb data.
 
     Does not call the network. Uses recompute_derived, which is cache-only.
+    Returns (takes rewritten, registry hits).
     """
     count = 0
+    hits = 0
     for take_id in catalog.take_ids():
         row = catalog.recompute_derived(take_id, type_table)
         catalog.upsert_derived(take_id, row)
         count += 1
-    return count
+        if row.get("registry_hit"):
+            hits += 1
+    return count, hits
 
 
 def backfill_photos(catalog, fetch) -> tuple[int, int]:
@@ -261,7 +278,19 @@ def _cmd_backfill(args) -> int:
     from catalog import Catalog, resolve_db_path
     from type_designator import load_type_table
 
-    catalog = Catalog(resolve_db_path(), faa_db_path=resolve_faa_db_path())
+    index = resolve_faa_db_path()
+    catalog_path = resolve_db_path()
+    if not os.path.isfile(index):
+        print(f"faa index missing: {index}", file=sys.stderr)
+        print(
+            "Backfill did not rewrite takes. "
+            "Set MOTORID_FAA_DB to the SSD index, or put faa_registry.sqlite in this directory.",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"faa index: {index}")
+    print(f"catalog: {catalog_path}")
+    catalog = Catalog(catalog_path, faa_db_path=index)
     try:
         if args.photos:
             if not adsbdb_enabled():
@@ -269,10 +298,11 @@ def _cmd_backfill(args) -> int:
             else:
                 fetched, skipped = backfill_photos(catalog, fetch_aircraft)
                 print(f"fetched {fetched} aircraft, skipped {skipped}")
-        count = backfill(catalog, load_type_table())
+        count, hits = backfill(catalog, load_type_table())
     finally:
         catalog.close()
-    print(f"rewrote {count} takes")
+    hit_word = "registry hit" if hits == 1 else "registry hits"
+    print(f"rewrote {count} takes, {hits} {hit_word}")
     return 0
 
 
