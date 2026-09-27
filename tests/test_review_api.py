@@ -9,6 +9,7 @@ import unittest
 import urllib.error
 import urllib.request
 
+import chart_tiles
 from catalog import Catalog
 from console_tracks import flight_line, path_rollup, position_points
 from review_api import DEFAULT_TIME_ZONE, make_server, resolve_time_zone
@@ -514,6 +515,37 @@ class ReviewApiTests(unittest.TestCase):
                 status, _, content_type = self.request("GET", path)
                 self.assertEqual(status, 400)
                 self.assertEqual(content_type, "application/json")
+
+    def test_local_chart_tile_is_served_without_the_network(self):
+        folder = os.path.join(self._dir.name, "charts")
+        previous_root = os.environ.get("MOTORID_CHART_TILES")
+        previous_fetch = os.environ.get("MOTORID_CHART_FETCH")
+        os.environ["MOTORID_CHART_TILES"] = folder
+        os.environ["MOTORID_CHART_FETCH"] = "0"
+        try:
+            chart_tiles.store_tile(folder, "VFR_Sectional", 12, 1480, 1234, b"\xff\xd8\xff\xd9")
+            status, body, headers = self.exchange(
+                "GET",
+                "/tiles/VFR_Sectional/12/1480/1234",
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get_content_type(), "image/jpeg")
+            self.assertEqual(body, b"\xff\xd8\xff\xd9")
+            self.assertIn("max-age=86400", headers.get("Cache-Control", ""))
+            status, _, content_type = self.request("GET", "/tiles/VFR_Sectional/12/1/1")
+            self.assertEqual(status, 404)
+            self.assertEqual(content_type, "application/json")
+            status, _, _ = self.request("GET", "/tiles/not-a-service/1/0/0")
+            self.assertEqual(status, 404)
+        finally:
+            if previous_root is None:
+                os.environ.pop("MOTORID_CHART_TILES", None)
+            else:
+                os.environ["MOTORID_CHART_TILES"] = previous_root
+            if previous_fetch is None:
+                os.environ.pop("MOTORID_CHART_FETCH", None)
+            else:
+                os.environ["MOTORID_CHART_FETCH"] = previous_fetch
 
     def test_seen_before_on_list_and_detail(self):
         first = self.catalog.open_take("ac90a8", "2026-09-22T03:00:00+00:00", 4.0, 10000)

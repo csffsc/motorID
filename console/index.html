@@ -318,6 +318,7 @@
         <legend>Chart</legend>
         <label><input type="radio" name="basemap" value="sectional" checked> Sectional</label>
         <label><input type="radio" name="basemap" value="ifr"> IFR low</label>
+        <label><input type="radio" name="basemap" value="streets"> Streets</label>
         <label><input type="radio" name="basemap" value="plot"> Plain plot</label>
       </fieldset>
       <fieldset id="layer-box">
@@ -478,10 +479,14 @@
   </form>
 </dialog>
 <script>
-const TILE_URL = "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/{Service}/MapServer/tile/{z}/{y}/{x}";
-const SERVICES = { sectional: "VFR_Sectional", ifr: "IFR_AreaLow" };
-const ZOOMS = { sectional: [8, 12], ifr: [7, 12] };
-const CREDIT = "Federal Aviation Administration, Aeronautical Information Services";
+const TILE_URL = "/tiles/{Service}/{z}/{y}/{x}";
+const SERVICES = { sectional: "VFR_Sectional", ifr: "IFR_AreaLow", streets: "osm" };
+const ZOOMS = { sectional: [8, 12], ifr: [7, 12], streets: [8, 12] };
+const CREDITS = {
+  sectional: "Federal Aviation Administration, Aeronautical Information Services",
+  ifr: "Federal Aviation Administration, Aeronautical Information Services",
+  streets: "© OpenStreetMap contributors"
+};
 const DEFAULT_TIME_ZONE = "America/New_York";
 
 const state = {
@@ -1311,8 +1316,13 @@ function fitZoom(box, zmin, zmax, width, height) {
 }
 
 // A cached FAA chart tile is a JPEG. An empty level is a small transparent PNG.
-function isChartTile(bytes) {
-  return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8;
+// Streets tiles are PNG, and only that service treats a PNG as a real chart.
+function isChartTile(bytes, service) {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8) return true;
+  return service === "osm"
+    && bytes.length >= 8
+    && bytes[0] === 0x89
+    && bytes[1] === 0x50;
 }
 
 async function chartZoomCap(service, box, zmin, zmax) {
@@ -1325,7 +1335,7 @@ async function chartZoomCap(service, box, zmin, zmax) {
       const response = await fetch(tileSrc(service, z, y, x));
       if (!response.ok) continue;
       const bytes = new Uint8Array(await response.arrayBuffer());
-      if (isChartTile(bytes)) return z;
+      if (isChartTile(bytes, service)) return z;
     } catch (error) {
       return null;
     }
@@ -1413,14 +1423,14 @@ function paint() {
   if (state.basemap !== "plot" && state.zoom === null) {
     const ready = ensureChartZoom(box, width, height);
     if (!ready) {
-      credit.textContent = CREDIT;
+      credit.textContent = CREDITS[state.basemap] || "";
       status.textContent = "Loading chart";
       return;
     }
   }
   const project = makeProjector(box, width, height);
   if (state.basemap !== "plot") {
-    credit.textContent = CREDIT;
+    credit.textContent = CREDITS[state.basemap] || "";
     drawTiles(ctx, project, width, height);
     status.textContent = state.tileFailed ? "Chart tile failed" : takesStatus();
   } else {

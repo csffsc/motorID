@@ -595,10 +595,10 @@ class ConsoleTests(unittest.TestCase):
         text = body.decode("utf-8")
         self.assertIn("VFR_Sectional", text)
         self.assertIn("IFR_AreaLow", text)
-        self.assertIn(
-            "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/{Service}/MapServer/tile/{z}/{y}/{x}",
-            text,
-        )
+        self.assertIn('value="streets"', text)
+        self.assertIn("OpenStreetMap contributors", text)
+        self.assertIn("/tiles/{Service}/{z}/{y}/{x}", text)
+        self.assertNotIn("tiles.arcgis.com", text)
         self.assertIn("function isChartTile", text)
         self.assertIn("0xff", text)
         self.assertIn("0xd8", text)
