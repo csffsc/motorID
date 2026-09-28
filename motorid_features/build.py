@@ -1,0 +1,325 @@
+"""Build the pass table, audio frames, and quality report."""
+
+import csv
+import json
+import sqlite3
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+
+from motorid_features.audio import measure, read_wav
+from motorid_features.constants import AUDIO_COLUMNS, LABEL_COLUMNS, SBS_AGG_STATS
+from motorid_features.labels import apply_lookups
+from motorid_features.report import render
+from motorid_features.telemetry import (
+    build_row,
+    estimate_clock_offset_s,
+    filename_raw_delta_s,
+    numeric_field_order,
+    parse_time,
+    snapshot_key_order,
+    wav_start_utc,
+)
+from motorid_features.train_gate import training_block_reason
+
+_TRANSIENT = "slant_series"
+_FRAME_COLUMNS = [
+    "take_id",
+    "t_s",
+    "rms",
+    "band_20_200",
+    "band_200_1000",
+    "band_1k_4k",
+    "band_4k_8k",
+]
+
+
+def profile_database(conn: sqlite3.Connection) -> dict[str, int]:
+    names = [
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        )
+    ]
+    counts: dict[str, int] = {}
+    for name in names:
+        if not name.replace("_", "").isalnum():
+            continue
+        counts[name] = int(conn.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0])
+    return counts
+
+
+def _load(conn: sqlite3.Connection) -> tuple[list[dict], dict, dict, dict, dict]:
+    takes = [dict(row) for row in conn.execute("SELECT * FROM takes ORDER BY id")]
+    lines: dict[int, list[dict]] = defaultdict(list)
+    query = "SELECT id, take_id, recv_at, msg_type, parsed_json FROM sbs_lines ORDER BY take_id, id"
+    for row in conn.execute(query):
+        parsed = None
+        if row["parsed_json"]:
+            parsed = json.loads(row["parsed_json"])
+        lines[row["take_id"]].append(
+            {
+                "id": row["id"],
+                "recv_at": parse_time(row["recv_at"]),
+                "msg_type": row["msg_type"],
+                "parsed": parsed,
+            }
+        )
+    snapshots = {}
+    for row in conn.execute("SELECT take_id, pulled_at, payload_json FROM aircraft_json_snapshots ORDER BY id"):
+        snapshots[row["take_id"]] = json.loads(row["payload_json"])
+    derived = {
+        row["take_id"]: dict(row)
+        for row in conn.execute("SELECT * FROM derived")
+    }
+    reviews = {}
+    if "reviews" in profile_database(conn):
+        reviews = {row["take_id"]: dict(row) for row in conn.execute("SELECT * FROM reviews")}
+    return takes, lines, snapshots, derived, reviews
+
+
+def resolve_wav(wav_path: str | None, db_dir: Path, wav_dir: Path | None = None) -> Path | None:
+    if not wav_path:
+        return None
+    direct = Path(wav_path)
+    if direct.is_file():
+        return direct
+    name = direct.name
+    folders: list[Path] = []
+    if wav_dir is not None:
+        folders.append(Path(wav_dir))
+    folders.extend(
+        (
+            db_dir,
+            Path.cwd(),
+            db_dir / "recordings",
+            db_dir / "recording",
+            Path.cwd() / "recordings",
+            Path.cwd() / "recording",
+        )
+    )
+    seen: set[Path] = set()
+    for folder in folders:
+        if folder in seen:
+            continue
+        seen.add(folder)
+        candidate = folder / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _pass_columns(numeric_fields: list[str], snapshot_keys: list[str]) -> list[str]:
+    columns = [
+        "take_id",
+        "started_at",
+        "icao24",
+        "wav_path",
+        "wav_resolved",
+        "fence_radius_km",
+        "altitude_breach_ft",
+        "audio_fs",
+        "audio_duration_s",
+        "audio_device",
+        "audio_mean",
+        "audio_range",
+        "filename_raw_delta_s",
+        "filename_clock_offset_s",
+        "queue_delay_s",
+        "callsign",
+        "reg",
+        "icao_type",
+        "category",
+        "addr_non_icao",
+        "manufacturer",
+        "model",
+        "submodel",
+        "lookup_hit",
+        "verdict",
+        "note",
+        "reviewed_at",
+    ]
+    columns.extend(f"snap_{key}" for key in snapshot_keys)
+    columns.extend(
+        [
+            "sbs_t_start",
+            "sbs_t_end",
+            "sbs_duration_s",
+            "sbs_callsign",
+            "sbs_addr_non_icao",
+            "sbs_msg_other",
+        ]
+    )
+    columns.extend(f"sbs_msg_{index}" for index in range(1, 9))
+    columns.extend(
+        [
+            "cpa_time",
+            "cpa_lat",
+            "cpa_lon",
+            "cpa_ground_km",
+            "cpa_alt_ft",
+            "cpa_gs_kt",
+            "cpa_vr_fpm",
+            "cpa_track_deg",
+            "cpa_slant_km",
+            "bearing_deg",
+            "aspect_deg",
+        ]
+    )
+    for name in numeric_fields:
+        columns.extend(f"sbs_{name}_{stat}" for stat in SBS_AGG_STATS)
+    columns.extend(AUDIO_COLUMNS)
+    columns.extend(LABEL_COLUMNS)
+    return columns
+
+
+def _sql_type(value: object) -> str:
+    if isinstance(value, bool):
+        return "INTEGER"
+    if isinstance(value, (int, np.integer)):
+        return "INTEGER"
+    if isinstance(value, (float, np.floating)):
+        return "REAL"
+    return "TEXT"
+
+
+def _column_types(rows: list[dict], columns: list[str]) -> dict[str, str]:
+    types: dict[str, str] = {}
+    for name in columns:
+        chosen = "TEXT"
+        for row in rows:
+            value = row.get(name)
+            if value is None:
+                continue
+            kind = _sql_type(value)
+            if kind == "REAL":
+                chosen = "REAL"
+                break
+            if kind == "INTEGER" and chosen == "TEXT":
+                chosen = "INTEGER"
+        types[name] = chosen
+    return types
+
+
+def _adapt(value: object) -> object:
+    if value is None:
+        return None
+    if isinstance(value, (np.floating, float)):
+        number = float(value)
+        if np.isnan(number):
+            return None
+        return number
+    if isinstance(value, (np.integer,)):
+        return int(value)
+    if isinstance(value, (bool, int, str)):
+        return value
+    return str(value)
+
+
+def _write_sqlite(path: Path, rows: list[dict], frames: list[dict], columns: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    conn = sqlite3.connect(path)
+    try:
+        types = _column_types(rows, columns)
+        declared = ", ".join(f'"{name}" {types[name]}' for name in columns)
+        conn.execute(f"CREATE TABLE passes ({declared})")
+        placeholders = ", ".join("?" for _ in columns)
+        quoted = ", ".join(f'"{name}"' for name in columns)
+        conn.executemany(
+            f"INSERT INTO passes ({quoted}) VALUES ({placeholders})",
+            [tuple(_adapt(row.get(name)) for name in columns) for row in rows],
+        )
+        frame_decl = "take_id INTEGER, t_s REAL, rms REAL, band_20_200 REAL, band_200_1000 REAL, band_1k_4k REAL, band_4k_8k REAL"
+        conn.execute(f"CREATE TABLE audio_frames ({frame_decl})")
+        if frames:
+            conn.executemany(
+                f"INSERT INTO audio_frames ({', '.join(_FRAME_COLUMNS)}) VALUES ({', '.join('?' for _ in _FRAME_COLUMNS)})",
+                [tuple(_adapt(frame[name]) for name in _FRAME_COLUMNS) for frame in frames],
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _write_csv(path: Path, rows: list[dict], columns: list[str]) -> None:
+    with path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({name: _adapt(row.get(name)) for name in columns})
+
+
+def build(db_path: Path, out_dir: Path, fetch=None, wav_dir: Path | None = None) -> dict:
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        counts = profile_database(conn)
+        takes, lines, snapshots, derived, reviews = _load(conn)
+    finally:
+        conn.close()
+
+    parsed_payloads = [line["parsed"] for group in lines.values() for line in group if line["parsed"]]
+    numeric_fields = numeric_field_order(parsed_payloads)
+    snapshot_keys = snapshot_key_order(list(snapshots.values()))
+    columns = _pass_columns(numeric_fields, snapshot_keys)
+
+    raw_deltas = [
+        delta
+        for take in takes
+        if (delta := filename_raw_delta_s(take["started_at"], take["wav_path"])) is not None
+    ]
+    clock_offset = estimate_clock_offset_s(raw_deltas)
+    rows = [
+        build_row(
+            take,
+            lines.get(take["id"], []),
+            snapshots.get(take["id"]),
+            derived.get(take["id"]),
+            reviews.get(take["id"]),
+            clock_offset,
+            numeric_fields,
+            snapshot_keys,
+        )
+        for take in takes
+    ]
+
+    frames: list[dict] = []
+    db_dir = db_path.parent
+    for row in rows:
+        slant = row.pop(_TRANSIENT)
+        wav = resolve_wav(row.get("wav_path"), db_dir, wav_dir)
+        if wav is None:
+            continue
+        samples, sample_rate = read_wav(str(wav))
+        row["wav_resolved"] = 1
+        wav_t0 = wav_start_utc(row.get("started_at"), row.get("queue_delay_s"))
+        take_frames, features = measure(samples, sample_rate, int(row["take_id"]), wav_t0, slant)
+        row.update(features)
+        frames.extend(take_frames)
+
+    if fetch is None:
+        apply_lookups(rows)
+    else:
+        apply_lookups(rows, fetch=fetch)
+
+    for row in rows:
+        for name in columns:
+            row.setdefault(name, None)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _write_sqlite(out_dir / "passes.sqlite", rows, frames, columns)
+    _write_csv(out_dir / "passes.csv", rows, columns)
+    reason = training_block_reason(rows)
+    report = render(rows, counts, str(db_path), datetime.now(timezone.utc))
+    (out_dir / "quality_report.md").write_text(report)
+    return {
+        "takes": len(rows),
+        "frames": len(frames),
+        "columns": len(columns),
+        "training_block_reason": reason,
+        "report_path": str(out_dir / "quality_report.md"),
+    }
