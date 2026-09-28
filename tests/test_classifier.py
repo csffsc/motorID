@@ -4,13 +4,15 @@ import json
 import sqlite3
 import tempfile
 import unittest
+import wave
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
 from classify_passes import run
-from motorid_features.build import resolve_wav
+from motorid_features.build import build, resolve_wav, wav_worker_count
 from motorid_features.classify import (
     AUDIO_FEATURES,
     IDENTITY_FIELDS,
@@ -357,6 +359,102 @@ class CliTests(unittest.TestCase):
             saved = json.loads((root / "out" / "classifier_run.json").read_text())
             self.assertEqual(saved["latest"]["result"], "no score")
             self.assertIn("text", saved["latest"]["telemetry_support"])
+
+
+def _write_tone(path: Path) -> None:
+    sample_rate = 8000
+    times = np.arange(sample_rate) / sample_rate
+    tone = 0.2 * np.sin(2 * np.pi * 400 * times)
+    pcm = (np.clip(tone, -1.0, 1.0) * 2147483647.0).astype(np.int32)
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(4)
+        handle.setframerate(sample_rate)
+        handle.writeframes(pcm.tobytes())
+
+
+def _two_take_db(root: Path) -> Path:
+    db_path = root / "motorid.sqlite"
+    connection = sqlite3.connect(db_path)
+    connection.executescript(
+        """
+        CREATE TABLE takes (
+            id INTEGER PRIMARY KEY, started_at TEXT, icao24 TEXT, wav_path TEXT,
+            fence_radius_km REAL, altitude_breach_ft INTEGER, audio_fs INTEGER,
+            audio_duration_s REAL, audio_device TEXT, audio_mean REAL, audio_range REAL
+        );
+        CREATE TABLE sbs_lines (
+            id INTEGER PRIMARY KEY, take_id INTEGER, recv_at TEXT, raw TEXT,
+            msg_type TEXT, parsed_json TEXT
+        );
+        CREATE TABLE aircraft_json_snapshots (
+            id INTEGER PRIMARY KEY, take_id INTEGER, pulled_at TEXT, payload_json TEXT
+        );
+        CREATE TABLE derived (
+            take_id INTEGER PRIMARY KEY, callsign TEXT, reg TEXT, icao_type TEXT,
+            category TEXT, addr_non_icao INTEGER, manufacturer TEXT, model TEXT,
+            submodel TEXT, lookup_hit INTEGER
+        );
+        """
+    )
+    for take_id, hex_id, name in ((1, "aaaaaa", "a.wav"), (2, "bbbbbb", "b.wav")):
+        started = f"2026-09-23T03:0{take_id}:00+00:00"
+        _write_tone(root / name)
+        connection.execute(
+            "INSERT INTO takes VALUES (?, ?, ?, ?, 4.0, 10000, 8000, 1, 'USB', 0, 1)",
+            (take_id, started, hex_id, name),
+        )
+        parsed = {"msg_type": "3", "lat": 42.53, "lon": -71.34, "altitude": 9000, "icao24": hex_id}
+        connection.execute(
+            "INSERT INTO sbs_lines (take_id, recv_at, raw, msg_type, parsed_json) VALUES (?, ?, '', '3', ?)",
+            (take_id, started, json.dumps(parsed)),
+        )
+        connection.execute(
+            "INSERT INTO aircraft_json_snapshots (take_id, pulled_at, payload_json) VALUES (?, ?, ?)",
+            (take_id, started, json.dumps({"hex": hex_id})),
+        )
+        connection.execute(
+            "INSERT INTO derived VALUES (?, 'TST', NULL, NULL, 'A3', 0, NULL, NULL, NULL, 0)",
+            (take_id,),
+        )
+    connection.commit()
+    connection.close()
+    return db_path
+
+
+class WavPoolTests(unittest.TestCase):
+    def test_worker_count_leaves_one_core_free(self) -> None:
+        with patch("motorid_features.build.os.cpu_count", return_value=8):
+            self.assertEqual(wav_worker_count(20), 7)
+        self.assertEqual(wav_worker_count(3, workers=7), 3)
+        self.assertEqual(wav_worker_count(1, workers=7), 1)
+
+    def test_process_pool_matches_one_process(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            db_path = _two_take_db(root)
+
+            def fetch(url: str) -> tuple[int, str]:
+                return 404, ""
+
+            serial = build(db_path, root / "serial", fetch=fetch, workers=1)
+            parallel = build(db_path, root / "parallel", fetch=fetch, workers=2)
+            self.assertEqual(serial["takes"], 2)
+            self.assertEqual(parallel["frames"], serial["frames"])
+            self.assertGreater(serial["frames"], 0)
+            serial_db = sqlite3.connect(root / "serial" / "passes.sqlite")
+            parallel_db = sqlite3.connect(root / "parallel" / "passes.sqlite")
+            serial_centroids = serial_db.execute(
+                "SELECT take_id, centroid_hz, wav_resolved FROM passes ORDER BY take_id"
+            ).fetchall()
+            parallel_centroids = parallel_db.execute(
+                "SELECT take_id, centroid_hz, wav_resolved FROM passes ORDER BY take_id"
+            ).fetchall()
+            serial_db.close()
+            parallel_db.close()
+            self.assertEqual(parallel_centroids, serial_centroids)
+            self.assertEqual(parallel_centroids[0][2], 1)
+            self.assertEqual(parallel_centroids[1][2], 1)
 
 
 if __name__ == "__main__":

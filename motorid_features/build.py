@@ -2,8 +2,11 @@
 
 import csv
 import json
+import multiprocessing
+import os
 import sqlite3
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -253,7 +256,60 @@ def _write_csv(path: Path, rows: list[dict], columns: list[str]) -> None:
             writer.writerow({name: _adapt(row.get(name)) for name in columns})
 
 
-def build(db_path: Path, out_dir: Path, fetch=None, wav_dir: Path | None = None) -> dict:
+def measure_take_wav(job: tuple) -> tuple[int, list[dict], dict]:
+    """Read one wav and measure it. Top-level so a process pool can call it."""
+    take_id, wav_path, started_at, queue_delay_s, slant = job
+    samples, sample_rate = read_wav(wav_path)
+    wav_t0 = wav_start_utc(started_at, queue_delay_s)
+    frames, features = measure(samples, sample_rate, int(take_id), wav_t0, slant)
+    return int(take_id), frames, features
+
+
+def wav_worker_count(job_count: int, workers: int | None = None) -> int:
+    """One process per core, leaving one core free. A single wav stays in-process."""
+    if job_count <= 1:
+        return 1
+    if workers is None:
+        workers = max(1, (os.cpu_count() or 2) - 1)
+    return max(1, min(int(workers), job_count))
+
+
+def _measure_wavs(rows: list[dict], db_dir: Path, wav_dir: Path | None, workers: int | None) -> list[dict]:
+    pending: list[tuple[dict, tuple]] = []
+    for row in rows:
+        slant = row.pop(_TRANSIENT)
+        wav = resolve_wav(row.get("wav_path"), db_dir, wav_dir)
+        if wav is None:
+            continue
+        job = (
+            int(row["take_id"]),
+            str(wav),
+            row.get("started_at"),
+            row.get("queue_delay_s"),
+            slant,
+        )
+        pending.append((row, job))
+    if not pending:
+        return []
+    jobs = [job for _row, job in pending]
+    worker_count = wav_worker_count(len(jobs), workers)
+    if worker_count == 1:
+        measured = [measure_take_wav(job) for job in jobs]
+    else:
+        context = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(max_workers=worker_count, mp_context=context) as executor:
+            measured = list(executor.map(measure_take_wav, jobs))
+    by_take = {take_id: (take_frames, features) for take_id, take_frames, features in measured}
+    frames: list[dict] = []
+    for row, job in pending:
+        take_frames, features = by_take[job[0]]
+        row["wav_resolved"] = 1
+        row.update(features)
+        frames.extend(take_frames)
+    return frames
+
+
+def build(db_path: Path, out_dir: Path, fetch=None, wav_dir: Path | None = None, workers: int | None = None) -> dict:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
@@ -287,19 +343,7 @@ def build(db_path: Path, out_dir: Path, fetch=None, wav_dir: Path | None = None)
         for take in takes
     ]
 
-    frames: list[dict] = []
-    db_dir = db_path.parent
-    for row in rows:
-        slant = row.pop(_TRANSIENT)
-        wav = resolve_wav(row.get("wav_path"), db_dir, wav_dir)
-        if wav is None:
-            continue
-        samples, sample_rate = read_wav(str(wav))
-        row["wav_resolved"] = 1
-        wav_t0 = wav_start_utc(row.get("started_at"), row.get("queue_delay_s"))
-        take_frames, features = measure(samples, sample_rate, int(row["take_id"]), wav_t0, slant)
-        row.update(features)
-        frames.extend(take_frames)
+    frames = _measure_wavs(rows, db_path.parent, wav_dir, workers)
 
     if fetch is None:
         apply_lookups(rows)
