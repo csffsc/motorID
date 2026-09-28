@@ -1,5 +1,6 @@
 """Splits, reject option, and the no-score gate. No field database."""
 
+import io
 import json
 import sqlite3
 import tempfile
@@ -13,6 +14,7 @@ import numpy as np
 
 from classify_passes import run
 from motorid_features.build import build, resolve_wav, wav_worker_count
+from motorid_features.progress import Progress
 from motorid_features.classify import (
     AUDIO_FEATURES,
     IDENTITY_FIELDS,
@@ -455,6 +457,28 @@ class WavPoolTests(unittest.TestCase):
             self.assertEqual(parallel_centroids, serial_centroids)
             self.assertEqual(parallel_centroids[0][2], 1)
             self.assertEqual(parallel_centroids[1][2], 1)
+
+
+class ProgressTests(unittest.TestCase):
+    def test_panel_redraws_on_a_terminal(self) -> None:
+        stream = io.StringIO()
+        panel = Progress(stream=stream, enabled=True)
+        panel.update("measuring wavs  7 workers", 1, 4, "a.wav")
+        panel.update("measuring wavs  7 workers", 2, 4, "b.wav")
+        text = stream.getvalue()
+        self.assertIn("[", text)
+        self.assertIn("2/4", text)
+        self.assertIn("b.wav", text)
+        self.assertIn("\x1b[3A", text)
+        panel.close()
+        self.assertTrue(stream.getvalue().endswith("\n\n"))
+
+    def test_quiet_when_disabled(self) -> None:
+        stream = io.StringIO()
+        panel = Progress(stream=stream, enabled=False)
+        panel.update("measuring wavs", 1, 4, "a.wav")
+        panel.close()
+        self.assertEqual(stream.getvalue(), "")
 
 
 if __name__ == "__main__":

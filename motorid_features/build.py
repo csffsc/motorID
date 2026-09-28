@@ -6,7 +6,7 @@ import multiprocessing
 import os
 import sqlite3
 from collections import defaultdict
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,6 +15,7 @@ import numpy as np
 from motorid_features.audio import measure, read_wav
 from motorid_features.constants import AUDIO_COLUMNS, LABEL_COLUMNS, SBS_AGG_STATS
 from motorid_features.labels import apply_lookups
+from motorid_features.progress import Progress
 from motorid_features.report import render
 from motorid_features.telemetry import (
     build_row,
@@ -274,7 +275,13 @@ def wav_worker_count(job_count: int, workers: int | None = None) -> int:
     return max(1, min(int(workers), job_count))
 
 
-def _measure_wavs(rows: list[dict], db_dir: Path, wav_dir: Path | None, workers: int | None) -> list[dict]:
+def _measure_wavs(
+    rows: list[dict],
+    db_dir: Path,
+    wav_dir: Path | None,
+    workers: int | None,
+    progress: Progress,
+) -> list[dict]:
     pending: list[tuple[dict, tuple]] = []
     for row in rows:
         slant = row.pop(_TRANSIENT)
@@ -293,12 +300,22 @@ def _measure_wavs(rows: list[dict], db_dir: Path, wav_dir: Path | None, workers:
         return []
     jobs = [job for _row, job in pending]
     worker_count = wav_worker_count(len(jobs), workers)
+    title = "measuring wavs" if worker_count == 1 else f"measuring wavs  {worker_count} workers"
+    progress.update(title, 0, len(jobs), "")
+    measured: list[tuple[int, list[dict], dict]] = []
     if worker_count == 1:
-        measured = [measure_take_wav(job) for job in jobs]
+        for done, job in enumerate(jobs, start=1):
+            measured.append(measure_take_wav(job))
+            progress.update(title, done, len(jobs), Path(job[1]).name)
     else:
         context = multiprocessing.get_context("spawn")
         with ProcessPoolExecutor(max_workers=worker_count, mp_context=context) as executor:
-            measured = list(executor.map(measure_take_wav, jobs))
+            waiting = {executor.submit(measure_take_wav, job): job for job in jobs}
+            done = 0
+            for future in as_completed(waiting):
+                measured.append(future.result())
+                done += 1
+                progress.update(title, done, len(jobs), Path(waiting[future][1]).name)
     by_take = {take_id: (take_frames, features) for take_id, take_frames, features in measured}
     frames: list[dict] = []
     for row, job in pending:
@@ -309,7 +326,18 @@ def _measure_wavs(rows: list[dict], db_dir: Path, wav_dir: Path | None, workers:
     return frames
 
 
-def build(db_path: Path, out_dir: Path, fetch=None, wav_dir: Path | None = None, workers: int | None = None) -> dict:
+def build(
+    db_path: Path,
+    out_dir: Path,
+    fetch=None,
+    wav_dir: Path | None = None,
+    workers: int | None = None,
+    progress: Progress | None = None,
+) -> dict:
+    own_progress = progress is None
+    if progress is None:
+        progress = Progress()
+    progress.update("reading database", 0, 0, db_path.name)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
@@ -317,6 +345,7 @@ def build(db_path: Path, out_dir: Path, fetch=None, wav_dir: Path | None = None,
         takes, lines, snapshots, derived, reviews = _load(conn)
     finally:
         conn.close()
+    progress.update("reading database", 1, 1, f"{len(takes)} takes")
 
     parsed_payloads = [line["parsed"] for group in lines.values() for line in group if line["parsed"]]
     numeric_fields = numeric_field_order(parsed_payloads)
@@ -343,12 +372,17 @@ def build(db_path: Path, out_dir: Path, fetch=None, wav_dir: Path | None = None,
         for take in takes
     ]
 
-    frames = _measure_wavs(rows, db_path.parent, wav_dir, workers)
+    frames = _measure_wavs(rows, db_path.parent, wav_dir, workers, progress)
+
+    def _lookup_progress(done: int, total: int, hex_code: str) -> None:
+        progress.update("looking up engine family", done, total, hex_code)
 
     if fetch is None:
-        apply_lookups(rows)
+        apply_lookups(rows, on_progress=_lookup_progress)
     else:
-        apply_lookups(rows, fetch=fetch)
+        apply_lookups(rows, fetch=fetch, on_progress=_lookup_progress)
+
+    progress.update("writing pass table", 0, 1, "passes.sqlite")
 
     for row in rows:
         for name in columns:
@@ -360,6 +394,9 @@ def build(db_path: Path, out_dir: Path, fetch=None, wav_dir: Path | None = None,
     reason = training_block_reason(rows)
     report = render(rows, counts, str(db_path), datetime.now(timezone.utc))
     (out_dir / "quality_report.md").write_text(report)
+    progress.update("writing pass table", 1, 1, f"{len(rows)} passes, {len(frames)} frames")
+    if own_progress:
+        progress.close()
     return {
         "takes": len(rows),
         "frames": len(frames),

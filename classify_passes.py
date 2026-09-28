@@ -13,6 +13,7 @@ from pathlib import Path
 
 from motorid_features.build import build
 from motorid_features.classify import evaluate_rows, write_run_log
+from motorid_features.progress import Progress
 
 
 def load_passes(path: Path) -> list[dict]:
@@ -32,14 +33,19 @@ def run(
     fetch=None,
 ) -> dict:
     out.mkdir(parents=True, exist_ok=True)
+    progress = Progress()
     passes_path = out / "passes.sqlite"
     if reuse and passes_path.is_file():
+        progress.update("reading pass table", 0, 1, passes_path.name)
         rows = load_passes(passes_path)
+        progress.update("reading pass table", 1, 1, f"{len(rows)} passes")
         rebuilt = False
     else:
-        build(db, out, fetch=fetch, wav_dir=wav_dir if wav_dir.is_dir() else None)
+        build(db, out, fetch=fetch, wav_dir=wav_dir if wav_dir.is_dir() else None, progress=progress)
         rows = load_passes(passes_path)
         rebuilt = True
+
+    progress.update("scoring", 0, 1, "engine family")
 
     prediction_path = out / "predictions.jsonl"
     wrote_predictions = False
@@ -52,6 +58,8 @@ def run(
         wrote_predictions = True
 
     record = evaluate_rows(rows, prediction_writer=write_predictions)
+    progress.update("scoring", 1, 1, str(record.get("result") or ""))
+    progress.close()
     record["predictions_path"] = str(prediction_path) if wrote_predictions else None
     record["database"] = str(db)
     record["wav_dir"] = str(wav_dir)

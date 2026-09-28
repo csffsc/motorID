@@ -149,8 +149,11 @@ def lookup_one(
     return result
 
 
-def apply_lookups(rows: list[dict], fetch=fetch_text) -> None:
+def apply_lookups(rows: list[dict], fetch=fetch_text, on_progress=None) -> None:
     cache: dict[str, str] = {}
-    for row in rows:
+    total = len(rows)
+    for index, row in enumerate(rows, start=1):
         found = lookup_one(str(row.get("icao24") or ""), fetch, cache)
         row.update(found)
+        if on_progress is not None:
+            on_progress(index, total, str(row.get("icao24") or ""))
