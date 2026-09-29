@@ -332,7 +332,12 @@ def _prediction(
 
 
 def predict_split(train: list[dict], test: list[dict], model: ModelName, split: str) -> list[dict]:
-    """Nearest class center in training z-score space, or unknown past the training cutoff."""
+    """Nearest class center in training z-score space, or unknown past that class's cutoff.
+
+    Each family keeps the 95th percentile of its own training distances to its
+    center. A wide family does not lend its radius to a tighter one. The
+    nearest center is the only candidate: a farther class is not a fallback.
+    """
     train_vectors: list[list[float]] = []
     train_labels: list[str] = []
     for row in train:
@@ -350,10 +355,13 @@ def predict_split(train: list[dict], test: list[dict], model: ModelName, split: 
     z_train = apply_scale(matrix, mean, scale)
     order = sorted(set(train_labels))
     centers = {label: z_train[np.asarray([item == label for item in train_labels])].mean(axis=0) for label in order}
-    self_distances = [
-        float(np.linalg.norm(vector - centers[label])) for vector, label in zip(z_train, train_labels)
-    ]
-    cutoff = float(np.percentile(np.asarray(self_distances, dtype=np.float64), REJECT_PERCENTILE))
+    self_by_label: dict[str, list[float]] = defaultdict(list)
+    for vector, label in zip(z_train, train_labels):
+        self_by_label[label].append(float(np.linalg.norm(vector - centers[label])))
+    cutoffs = {
+        label: float(np.percentile(np.asarray(distances, dtype=np.float64), REJECT_PERCENTILE))
+        for label, distances in self_by_label.items()
+    }
     center_matrix = np.stack([centers[label] for label in order])
     predictions: list[dict] = []
     usable_rows: list[dict] = []
@@ -372,6 +380,7 @@ def predict_split(train: list[dict], test: list[dict], model: ModelName, split: 
         for row, index, row_distances in zip(usable_rows, nearest, distances):
             distance = float(row_distances[int(index)])
             label = order[int(index)]
+            cutoff = cutoffs[label]
             predicted = "unknown" if distance > cutoff + _DISTANCE_EPSILON else label
             predictions.append(_prediction(row, model, split, predicted, distance))
     return predictions

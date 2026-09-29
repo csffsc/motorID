@@ -23,6 +23,7 @@ from motorid_features.classify import (
     evaluate_rows,
     leave_one_day_out,
     leave_one_hex_out,
+    REJECT_PERCENTILE,
     prediction_log_is_blind,
     predict_split,
     render_run_markdown,
@@ -232,6 +233,59 @@ class PrototypeTests(unittest.TestCase):
         self.assertEqual(by_id[11]["predicted"], "unknown")
         self.assertGreater(by_id[11]["distance"], by_id[10]["distance"])
         self.assertTrue(prediction_log_is_blind(predictions))
+
+    def test_tight_class_does_not_inherit_wide_radius(self) -> None:
+        day = date(2026, 9, 23)
+        zeros = tuple(0.0 for _ in AUDIO_FEATURES)
+        tight = [_row(index, "P1", "piston", day, index, zeros, PISTON_TRACK) for index in range(1, 6)]
+        wide = []
+        for index, level in enumerate((20.0, 40.0, 60.0, 80.0, 100.0), start=6):
+            audio = (level,) + zeros[1:]
+            wide.append(_row(index, "J1", "jet", day, index, audio, JET_TRACK))
+        probe_audio = (1.0,) + zeros[1:]
+        probe = _row(20, "P9", "piston", day, 20, probe_audio, PISTON_TRACK)
+        predicted = predict_split(tight + wide, [probe], "audio", "unit")[0]
+        self.assertEqual(predicted["predicted"], "unknown")
+
+        labels = ["piston"] * len(tight) + ["jet"] * len(wide)
+        matrix = np.asarray(
+            [[row[name] for name in AUDIO_FEATURES] for row in tight + wide],
+            dtype=np.float64,
+        )
+        mean, scale = training_scale(matrix)
+        z_train = apply_scale(matrix, mean, scale)
+        centers = {
+            label: z_train[np.asarray([item == label for item in labels])].mean(axis=0)
+            for label in ("jet", "piston")
+        }
+        self_distances = [
+            float(np.linalg.norm(vector - centers[label])) for vector, label in zip(z_train, labels)
+        ]
+        pooled = float(np.percentile(np.asarray(self_distances, dtype=np.float64), REJECT_PERCENTILE))
+        probe_z = apply_scale(
+            np.asarray([[probe[name] for name in AUDIO_FEATURES]], dtype=np.float64),
+            mean,
+            scale,
+        )[0]
+        distance_tight = float(np.linalg.norm(probe_z - centers["piston"]))
+        distance_wide = float(np.linalg.norm(probe_z - centers["jet"]))
+        tight_cutoff = float(
+            np.percentile(
+                np.asarray(
+                    [
+                        float(np.linalg.norm(vector - centers["piston"]))
+                        for vector, label in zip(z_train, labels)
+                        if label == "piston"
+                    ],
+                    dtype=np.float64,
+                ),
+                REJECT_PERCENTILE,
+            )
+        )
+        self.assertLess(distance_tight, distance_wide)
+        self.assertAlmostEqual(predicted["distance"], distance_tight)
+        self.assertGreater(distance_tight, tight_cutoff)
+        self.assertLessEqual(distance_tight, pooled)
 
     def test_feature_lists_exclude_identity(self) -> None:
         forbidden = set(IDENTITY_FIELDS)
