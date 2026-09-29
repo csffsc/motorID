@@ -1,0 +1,802 @@
+{
+  "latest": {
+    "run_utc": "2026-09-28T14:34:16.370671+00:00",
+    "takes": 925,
+    "date_range": "2026-09-23 to 2026-09-27",
+    "fence": "4 km / 10000 ft",
+    "wavs_opened": 254,
+    "clean_count": 78,
+    "dirty_count": 847,
+    "dirty_reasons": {
+      "other closest approach in window": 38,
+      "queue delay above 5s": 56,
+      "closest approach outside wav window": 21,
+      "clip fraction above 0.05": 137,
+      "wav missing": 671,
+      "clock not aligned": 671,
+      "queue delay missing": 671,
+      "wav window unknown": 671
+    },
+    "class_counts_by_hex": "clean: jet 45 passes / 44 hexes / 5 dates; piston 11 passes / 11 hexes / 5 dates; turboprop 5 passes / 4 hexes / 3 dates. resolved: helicopter 5 passes / 3 hexes / 2 dates; jet 663 passes / 492 hexes / 5 dates; piston 57 passes / 43 hexes / 5 dates; turboprop 28 passes / 22 hexes / 5 dates",
+    "clean_take_ids": [
+      1,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      29,
+      35,
+      36,
+      39,
+      75,
+      110,
+      115,
+      150,
+      175,
+      195,
+      214,
+      215,
+      216,
+      228,
+      262,
+      275,
+      276,
+      278,
+      292,
+      312,
+      327,
+      335,
+      339,
+      349,
+      355,
+      356,
+      367,
+      478,
+      489,
+      492,
+      502,
+      544,
+      545,
+      562,
+      582,
+      594,
+      614,
+      615,
+      616,
+      640,
+      664,
+      666,
+      715,
+      748,
+      763,
+      765,
+      769,
+      795,
+      809,
+      869,
+      871,
+      878,
+      883,
+      890,
+      899,
+      904,
+      908,
+      910,
+      911,
+      917,
+      923
+    ],
+    "telemetry_support": {
+      "result": "met",
+      "takes": 925,
+      "fences": [
+        {
+          "fence": "4 km / 10000 ft",
+          "qualified": [
+            "helicopter",
+            "jet",
+            "piston",
+            "turboprop"
+          ],
+          "counts": {
+            "jet": {
+              "passes": 663,
+              "hexes": 492,
+              "dates": 5
+            },
+            "piston": {
+              "passes": 57,
+              "hexes": 43,
+              "dates": 5
+            },
+            "turboprop": {
+              "passes": 28,
+              "hexes": 22,
+              "dates": 5
+            },
+            "helicopter": {
+              "passes": 5,
+              "hexes": 3,
+              "dates": 2
+            }
+          },
+          "result": "met"
+        }
+      ],
+      "text": "Telemetry support check: support rule met for 4 km / 10000 ft (helicopter, jet, piston, turboprop). 4 km / 10000 ft: helicopter 5 passes / 3 hexes / 2 dates; jet 663 passes / 492 hexes / 5 dates; piston 57 passes / 43 hexes / 5 dates; turboprop 28 passes / 22 hexes / 5 dates. This check is not an accuracy."
+    },
+    "result": "scored",
+    "reason": "Scored on fences with two supported families. Dirty takes stay out of the clean accuracy.",
+    "splits": {
+      "leave_one_hex_out": {
+        "audio": {
+          "accepted_accuracy": 0.5833333333333334,
+          "rejection_rate": 0.01639344262295082,
+          "accepted_correct": 35,
+          "accepted_wrong": 25,
+          "accepted": 60,
+          "rejected": 1,
+          "unresolved": 0,
+          "missing": 0,
+          "n": 61
+        },
+        "telemetry": {
+          "accepted_accuracy": 0.711864406779661,
+          "rejection_rate": 0.03278688524590164,
+          "accepted_correct": 42,
+          "accepted_wrong": 17,
+          "accepted": 59,
+          "rejected": 2,
+          "unresolved": 0,
+          "missing": 0,
+          "n": 61
+        }
+      },
+      "leave_one_day_out": {
+        "audio": {
+          "accepted_accuracy": 0.44,
+          "rejection_rate": 0.18032786885245902,
+          "accepted_correct": 22,
+          "accepted_wrong": 28,
+          "accepted": 50,
+          "rejected": 11,
+          "unresolved": 0,
+          "missing": 0,
+          "n": 61
+        },
+        "telemetry": {
+          "accepted_accuracy": 0.6756756756756757,
+          "rejection_rate": 0.39344262295081966,
+          "accepted_correct": 25,
+          "accepted_wrong": 12,
+          "accepted": 37,
+          "rejected": 24,
+          "unresolved": 0,
+          "missing": 0,
+          "n": 61
+        }
+      }
+    },
+    "open_set": {
+      "unsupported": {
+        "status": "none",
+        "n": 0,
+        "unknown": 0,
+        "wrong": 0,
+        "unknown_rate": null
+      },
+      "leave_one_class": [
+        {
+          "held_out": "jet",
+          "n": 45,
+          "unknown": 10,
+          "wrong": 35,
+          "unresolved": 0,
+          "missing": 0,
+          "unknown_rate": 0.2222222222222222
+        },
+        {
+          "held_out": "piston",
+          "n": 11,
+          "unknown": 2,
+          "wrong": 9,
+          "unresolved": 0,
+          "missing": 0,
+          "unknown_rate": 0.18181818181818182
+        },
+        {
+          "held_out": "turboprop",
+          "n": 5,
+          "unknown": 0,
+          "wrong": 5,
+          "unresolved": 0,
+          "missing": 0,
+          "unknown_rate": 0.0
+        }
+      ]
+    },
+    "by_altitude": {
+      "5000-8000ft": {
+        "accepted_accuracy": 0.5,
+        "rejection_rate": 0.0,
+        "accepted_correct": 4,
+        "accepted_wrong": 4,
+        "accepted": 8,
+        "rejected": 0,
+        "unresolved": 0,
+        "missing": 0,
+        "n": 8
+      },
+      "<5000ft": {
+        "accepted_accuracy": 0.5,
+        "rejection_rate": 0.030303030303030304,
+        "accepted_correct": 16,
+        "accepted_wrong": 16,
+        "accepted": 32,
+        "rejected": 1,
+        "unresolved": 0,
+        "missing": 0,
+        "n": 33
+      },
+      ">=8000ft": {
+        "accepted_accuracy": 0.75,
+        "rejection_rate": 0.0,
+        "accepted_correct": 15,
+        "accepted_wrong": 5,
+        "accepted": 20,
+        "rejected": 0,
+        "unresolved": 0,
+        "missing": 0,
+        "n": 20
+      }
+    },
+    "fences": [
+      {
+        "fence": "4 km / 10000 ft",
+        "result": "scored",
+        "reason": "",
+        "splits": {
+          "leave_one_hex_out": {
+            "audio": {
+              "accepted_accuracy": 0.5833333333333334,
+              "rejection_rate": 0.01639344262295082,
+              "accepted_correct": 35,
+              "accepted_wrong": 25,
+              "accepted": 60,
+              "rejected": 1,
+              "unresolved": 0,
+              "missing": 0,
+              "n": 61
+            },
+            "telemetry": {
+              "accepted_accuracy": 0.711864406779661,
+              "rejection_rate": 0.03278688524590164,
+              "accepted_correct": 42,
+              "accepted_wrong": 17,
+              "accepted": 59,
+              "rejected": 2,
+              "unresolved": 0,
+              "missing": 0,
+              "n": 61
+            }
+          },
+          "leave_one_day_out": {
+            "audio": {
+              "accepted_accuracy": 0.44,
+              "rejection_rate": 0.18032786885245902,
+              "accepted_correct": 22,
+              "accepted_wrong": 28,
+              "accepted": 50,
+              "rejected": 11,
+              "unresolved": 0,
+              "missing": 0,
+              "n": 61
+            },
+            "telemetry": {
+              "accepted_accuracy": 0.6756756756756757,
+              "rejection_rate": 0.39344262295081966,
+              "accepted_correct": 25,
+              "accepted_wrong": 12,
+              "accepted": 37,
+              "rejected": 24,
+              "unresolved": 0,
+              "missing": 0,
+              "n": 61
+            }
+          }
+        },
+        "open_set": {
+          "unsupported": {
+            "status": "none",
+            "n": 0,
+            "unknown": 0,
+            "wrong": 0,
+            "unknown_rate": null
+          },
+          "leave_one_class": [
+            {
+              "held_out": "jet",
+              "n": 45,
+              "unknown": 10,
+              "wrong": 35,
+              "unresolved": 0,
+              "missing": 0,
+              "unknown_rate": 0.2222222222222222
+            },
+            {
+              "held_out": "piston",
+              "n": 11,
+              "unknown": 2,
+              "wrong": 9,
+              "unresolved": 0,
+              "missing": 0,
+              "unknown_rate": 0.18181818181818182
+            },
+            {
+              "held_out": "turboprop",
+              "n": 5,
+              "unknown": 0,
+              "wrong": 5,
+              "unresolved": 0,
+              "missing": 0,
+              "unknown_rate": 0.0
+            }
+          ]
+        },
+        "by_altitude": {
+          "5000-8000ft": {
+            "accepted_accuracy": 0.5,
+            "rejection_rate": 0.0,
+            "accepted_correct": 4,
+            "accepted_wrong": 4,
+            "accepted": 8,
+            "rejected": 0,
+            "unresolved": 0,
+            "missing": 0,
+            "n": 8
+          },
+          "<5000ft": {
+            "accepted_accuracy": 0.5,
+            "rejection_rate": 0.030303030303030304,
+            "accepted_correct": 16,
+            "accepted_wrong": 16,
+            "accepted": 32,
+            "rejected": 1,
+            "unresolved": 0,
+            "missing": 0,
+            "n": 33
+          },
+          ">=8000ft": {
+            "accepted_accuracy": 0.75,
+            "rejection_rate": 0.0,
+            "accepted_correct": 15,
+            "accepted_wrong": 5,
+            "accepted": 20,
+            "rejected": 0,
+            "unresolved": 0,
+            "missing": 0,
+            "n": 20
+          }
+        }
+      }
+    ],
+    "predictions_path": "out/predictions.jsonl",
+    "database": "/Users/chris/Code/motorID/motorid.sqlite",
+    "wav_dir": "/Users/chris/Code/motorID/data",
+    "pass_table": "rebuilt",
+    "compared_with_previous": "No previous row."
+  },
+  "history": [
+    {
+      "run_utc": "2026-09-28T14:34:16.370671+00:00",
+      "takes": 925,
+      "date_range": "2026-09-23 to 2026-09-27",
+      "fence": "4 km / 10000 ft",
+      "wavs_opened": 254,
+      "clean_count": 78,
+      "dirty_count": 847,
+      "dirty_reasons": {
+        "other closest approach in window": 38,
+        "queue delay above 5s": 56,
+        "closest approach outside wav window": 21,
+        "clip fraction above 0.05": 137,
+        "wav missing": 671,
+        "clock not aligned": 671,
+        "queue delay missing": 671,
+        "wav window unknown": 671
+      },
+      "class_counts_by_hex": "clean: jet 45 passes / 44 hexes / 5 dates; piston 11 passes / 11 hexes / 5 dates; turboprop 5 passes / 4 hexes / 3 dates. resolved: helicopter 5 passes / 3 hexes / 2 dates; jet 663 passes / 492 hexes / 5 dates; piston 57 passes / 43 hexes / 5 dates; turboprop 28 passes / 22 hexes / 5 dates",
+      "clean_take_ids": [
+        1,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        29,
+        35,
+        36,
+        39,
+        75,
+        110,
+        115,
+        150,
+        175,
+        195,
+        214,
+        215,
+        216,
+        228,
+        262,
+        275,
+        276,
+        278,
+        292,
+        312,
+        327,
+        335,
+        339,
+        349,
+        355,
+        356,
+        367,
+        478,
+        489,
+        492,
+        502,
+        544,
+        545,
+        562,
+        582,
+        594,
+        614,
+        615,
+        616,
+        640,
+        664,
+        666,
+        715,
+        748,
+        763,
+        765,
+        769,
+        795,
+        809,
+        869,
+        871,
+        878,
+        883,
+        890,
+        899,
+        904,
+        908,
+        910,
+        911,
+        917,
+        923
+      ],
+      "telemetry_support": {
+        "result": "met",
+        "takes": 925,
+        "fences": [
+          {
+            "fence": "4 km / 10000 ft",
+            "qualified": [
+              "helicopter",
+              "jet",
+              "piston",
+              "turboprop"
+            ],
+            "counts": {
+              "jet": {
+                "passes": 663,
+                "hexes": 492,
+                "dates": 5
+              },
+              "piston": {
+                "passes": 57,
+                "hexes": 43,
+                "dates": 5
+              },
+              "turboprop": {
+                "passes": 28,
+                "hexes": 22,
+                "dates": 5
+              },
+              "helicopter": {
+                "passes": 5,
+                "hexes": 3,
+                "dates": 2
+              }
+            },
+            "result": "met"
+          }
+        ],
+        "text": "Telemetry support check: support rule met for 4 km / 10000 ft (helicopter, jet, piston, turboprop). 4 km / 10000 ft: helicopter 5 passes / 3 hexes / 2 dates; jet 663 passes / 492 hexes / 5 dates; piston 57 passes / 43 hexes / 5 dates; turboprop 28 passes / 22 hexes / 5 dates. This check is not an accuracy."
+      },
+      "result": "scored",
+      "reason": "Scored on fences with two supported families. Dirty takes stay out of the clean accuracy.",
+      "splits": {
+        "leave_one_hex_out": {
+          "audio": {
+            "accepted_accuracy": 0.5833333333333334,
+            "rejection_rate": 0.01639344262295082,
+            "accepted_correct": 35,
+            "accepted_wrong": 25,
+            "accepted": 60,
+            "rejected": 1,
+            "unresolved": 0,
+            "missing": 0,
+            "n": 61
+          },
+          "telemetry": {
+            "accepted_accuracy": 0.711864406779661,
+            "rejection_rate": 0.03278688524590164,
+            "accepted_correct": 42,
+            "accepted_wrong": 17,
+            "accepted": 59,
+            "rejected": 2,
+            "unresolved": 0,
+            "missing": 0,
+            "n": 61
+          }
+        },
+        "leave_one_day_out": {
+          "audio": {
+            "accepted_accuracy": 0.44,
+            "rejection_rate": 0.18032786885245902,
+            "accepted_correct": 22,
+            "accepted_wrong": 28,
+            "accepted": 50,
+            "rejected": 11,
+            "unresolved": 0,
+            "missing": 0,
+            "n": 61
+          },
+          "telemetry": {
+            "accepted_accuracy": 0.6756756756756757,
+            "rejection_rate": 0.39344262295081966,
+            "accepted_correct": 25,
+            "accepted_wrong": 12,
+            "accepted": 37,
+            "rejected": 24,
+            "unresolved": 0,
+            "missing": 0,
+            "n": 61
+          }
+        }
+      },
+      "open_set": {
+        "unsupported": {
+          "status": "none",
+          "n": 0,
+          "unknown": 0,
+          "wrong": 0,
+          "unknown_rate": null
+        },
+        "leave_one_class": [
+          {
+            "held_out": "jet",
+            "n": 45,
+            "unknown": 10,
+            "wrong": 35,
+            "unresolved": 0,
+            "missing": 0,
+            "unknown_rate": 0.2222222222222222
+          },
+          {
+            "held_out": "piston",
+            "n": 11,
+            "unknown": 2,
+            "wrong": 9,
+            "unresolved": 0,
+            "missing": 0,
+            "unknown_rate": 0.18181818181818182
+          },
+          {
+            "held_out": "turboprop",
+            "n": 5,
+            "unknown": 0,
+            "wrong": 5,
+            "unresolved": 0,
+            "missing": 0,
+            "unknown_rate": 0.0
+          }
+        ]
+      },
+      "by_altitude": {
+        "5000-8000ft": {
+          "accepted_accuracy": 0.5,
+          "rejection_rate": 0.0,
+          "accepted_correct": 4,
+          "accepted_wrong": 4,
+          "accepted": 8,
+          "rejected": 0,
+          "unresolved": 0,
+          "missing": 0,
+          "n": 8
+        },
+        "<5000ft": {
+          "accepted_accuracy": 0.5,
+          "rejection_rate": 0.030303030303030304,
+          "accepted_correct": 16,
+          "accepted_wrong": 16,
+          "accepted": 32,
+          "rejected": 1,
+          "unresolved": 0,
+          "missing": 0,
+          "n": 33
+        },
+        ">=8000ft": {
+          "accepted_accuracy": 0.75,
+          "rejection_rate": 0.0,
+          "accepted_correct": 15,
+          "accepted_wrong": 5,
+          "accepted": 20,
+          "rejected": 0,
+          "unresolved": 0,
+          "missing": 0,
+          "n": 20
+        }
+      },
+      "fences": [
+        {
+          "fence": "4 km / 10000 ft",
+          "result": "scored",
+          "reason": "",
+          "splits": {
+            "leave_one_hex_out": {
+              "audio": {
+                "accepted_accuracy": 0.5833333333333334,
+                "rejection_rate": 0.01639344262295082,
+                "accepted_correct": 35,
+                "accepted_wrong": 25,
+                "accepted": 60,
+                "rejected": 1,
+                "unresolved": 0,
+                "missing": 0,
+                "n": 61
+              },
+              "telemetry": {
+                "accepted_accuracy": 0.711864406779661,
+                "rejection_rate": 0.03278688524590164,
+                "accepted_correct": 42,
+                "accepted_wrong": 17,
+                "accepted": 59,
+                "rejected": 2,
+                "unresolved": 0,
+                "missing": 0,
+                "n": 61
+              }
+            },
+            "leave_one_day_out": {
+              "audio": {
+                "accepted_accuracy": 0.44,
+                "rejection_rate": 0.18032786885245902,
+                "accepted_correct": 22,
+                "accepted_wrong": 28,
+                "accepted": 50,
+                "rejected": 11,
+                "unresolved": 0,
+                "missing": 0,
+                "n": 61
+              },
+              "telemetry": {
+                "accepted_accuracy": 0.6756756756756757,
+                "rejection_rate": 0.39344262295081966,
+                "accepted_correct": 25,
+                "accepted_wrong": 12,
+                "accepted": 37,
+                "rejected": 24,
+                "unresolved": 0,
+                "missing": 0,
+                "n": 61
+              }
+            }
+          },
+          "open_set": {
+            "unsupported": {
+              "status": "none",
+              "n": 0,
+              "unknown": 0,
+              "wrong": 0,
+              "unknown_rate": null
+            },
+            "leave_one_class": [
+              {
+                "held_out": "jet",
+                "n": 45,
+                "unknown": 10,
+                "wrong": 35,
+                "unresolved": 0,
+                "missing": 0,
+                "unknown_rate": 0.2222222222222222
+              },
+              {
+                "held_out": "piston",
+                "n": 11,
+                "unknown": 2,
+                "wrong": 9,
+                "unresolved": 0,
+                "missing": 0,
+                "unknown_rate": 0.18181818181818182
+              },
+              {
+                "held_out": "turboprop",
+                "n": 5,
+                "unknown": 0,
+                "wrong": 5,
+                "unresolved": 0,
+                "missing": 0,
+                "unknown_rate": 0.0
+              }
+            ]
+          },
+          "by_altitude": {
+            "5000-8000ft": {
+              "accepted_accuracy": 0.5,
+              "rejection_rate": 0.0,
+              "accepted_correct": 4,
+              "accepted_wrong": 4,
+              "accepted": 8,
+              "rejected": 0,
+              "unresolved": 0,
+              "missing": 0,
+              "n": 8
+            },
+            "<5000ft": {
+              "accepted_accuracy": 0.5,
+              "rejection_rate": 0.030303030303030304,
+              "accepted_correct": 16,
+              "accepted_wrong": 16,
+              "accepted": 32,
+              "rejected": 1,
+              "unresolved": 0,
+              "missing": 0,
+              "n": 33
+            },
+            ">=8000ft": {
+              "accepted_accuracy": 0.75,
+              "rejection_rate": 0.0,
+              "accepted_correct": 15,
+              "accepted_wrong": 5,
+              "accepted": 20,
+              "rejected": 0,
+              "unresolved": 0,
+              "missing": 0,
+              "n": 20
+            }
+          }
+        }
+      ],
+      "predictions_path": "out/predictions.jsonl",
+      "database": "/Users/chris/Code/motorID/motorid.sqlite",
+      "wav_dir": "/Users/chris/Code/motorID/data",
+      "pass_table": "rebuilt",
+      "compared_with_previous": "No previous row."
+    }
+  ]
+}
