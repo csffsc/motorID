@@ -24,8 +24,20 @@ MIN_DATES = 2
 MIN_FAMILIES = 2
 _STD_FLOOR = 1e-12
 _DISTANCE_EPSILON = 1e-8
+DEFAULT_ACQUISITION_CUTOFF = datetime(2026, 9, 29, tzinfo=timezone.utc)
+SCORE_PROTOCOL = "acquisition-era-v1"
+SCHEMA_VERSION = 2
+_CURVE_MULTIPLIERS = (0.5, 1.0, 1.5, 2.0)
+_CLOSED_SPLITS = ("leave-one-hex-out", "leave-one-day-out")
 
 ModelName = Literal["audio", "telemetry"]
+AcquisitionEra = Literal["pre_cutoff", "post_cutoff"]
+EvaluationScope = Literal["pre_cutoff", "post_cutoff", "mixed_diagnostic"]
+_SCOPE_ROLE = {
+    "pre_cutoff": "historical",
+    "post_cutoff": "current",
+    "mixed_diagnostic": "diagnostic_only",
+}
 
 AUDIO_FEATURES = (
     "band_20_200",
@@ -77,7 +89,18 @@ IDENTITY_FIELDS = (
     "note",
     "reviewed_at",
 )
-_PREDICTION_KEYS = ("take_id", "rung", "predicted", "distance", "model", "split")
+_PREDICTION_KEYS = (
+    "take_id",
+    "rung",
+    "predicted",
+    "distance",
+    "model",
+    "split",
+    "candidate",
+    "cutoff",
+    "radius_ratio",
+    "evaluation_scope",
+)
 _RUNG = "engine_family"
 
 if set(IDENTITY_FIELDS) & set(AUDIO_FEATURES) or set(IDENTITY_FIELDS) & set(TELEMETRY_FEATURES):
@@ -122,12 +145,73 @@ def _hex(row: dict) -> str:
     return str(row.get("icao24") or "").strip().upper()
 
 
-def _day(row: dict) -> str | None:
+def normalize_acquisition_cutoff(cutoff: datetime) -> datetime:
+    if cutoff.tzinfo is None or cutoff.tzinfo.utcoffset(cutoff) is None:
+        raise ValueError("acquisition cutoff requires a timezone (Z or an explicit offset)")
+    return cutoff.astimezone(timezone.utc)
+
+
+def parse_acquisition_cutoff(value: str) -> datetime:
+    """ISO-8601 cutoff with Z or an explicit offset. Timezone-less values are rejected."""
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise ValueError("acquisition cutoff must be ISO-8601 with Z or an explicit offset") from exc
+    return normalize_acquisition_cutoff(parsed)
+
+
+def acquisition_cutoff_text(cutoff: datetime) -> str:
+    return normalize_acquisition_cutoff(cutoff).isoformat(timespec="seconds")
+
+
+def _started_utc(row: dict) -> datetime | None:
+    """Pass started_at as UTC. Naive values stay UTC, matching parse_time."""
     value = row.get("started_at")
     if isinstance(value, datetime):
         parsed = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc).date().isoformat()
-    parsed = parse_time(value if isinstance(value, str) else None)
+        return parsed.astimezone(timezone.utc)
+    if not isinstance(value, str):
+        return None
+    try:
+        return parse_time(value)
+    except ValueError:
+        return None
+
+
+def _acquisition_era(row: dict, cutoff: datetime) -> AcquisitionEra | None:
+    started = _started_utc(row)
+    if started is None:
+        return None
+    if started < cutoff:
+        return "pre_cutoff"
+    return "post_cutoff"
+
+
+def _partition_by_acquisition_era(
+    rows: list[dict], cutoff: datetime
+) -> tuple[list[dict], list[dict], list[dict]]:
+    pre: list[dict] = []
+    post: list[dict] = []
+    unassigned: list[dict] = []
+    for row in rows:
+        era = _acquisition_era(row, cutoff)
+        if era == "pre_cutoff":
+            pre.append(row)
+        elif era == "post_cutoff":
+            post.append(row)
+        elif era is None:
+            unassigned.append(row)
+        else:
+            unexpected: Never = era
+            raise AssertionError(unexpected)
+    return pre, post, unassigned
+
+
+def _day(row: dict) -> str | None:
+    parsed = _started_utc(row)
     if parsed is None:
         return None
     return parsed.date().isoformat()
@@ -150,7 +234,10 @@ def _window(row: dict) -> tuple[datetime, datetime] | None:
     started = row.get("started_at")
     if not isinstance(started, str) or delay is None or duration is None:
         return None
-    start = wav_start_utc(started, delay)
+    try:
+        start = wav_start_utc(started, delay)
+    except ValueError:
+        return None
     if start is None:
         return None
     return start, start + timedelta(seconds=duration)
@@ -310,6 +397,15 @@ def _blind(row: dict) -> dict:
     return {key: value for key, value in row.items() if key not in IDENTITY_FIELDS and not str(key).startswith("lookup_")}
 
 
+def _radius_ratio(distance: float, cutoff: float) -> float | None:
+    if cutoff == 0.0:
+        return None
+    ratio = distance / cutoff
+    if not math.isfinite(ratio):
+        return None
+    return ratio
+
+
 def _prediction(
     row: dict,
     model: ModelName,
@@ -317,7 +413,12 @@ def _prediction(
     predicted: str | None,
     distance: float | None,
     status: str | None = None,
+    candidate: str | None = None,
+    cutoff: float | None = None,
+    radius_ratio: float | None = None,
 ) -> dict:
+    if radius_ratio is not None and not math.isfinite(radius_ratio):
+        radius_ratio = None
     record = {
         "take_id": int(row["take_id"]),
         "rung": _RUNG,
@@ -325,6 +426,9 @@ def _prediction(
         "distance": None if distance is None else float(distance),
         "model": model,
         "split": split,
+        "candidate": candidate,
+        "cutoff": None if cutoff is None else float(cutoff),
+        "radius_ratio": None if radius_ratio is None else float(radius_ratio),
     }
     if status is not None:
         record["status"] = status
@@ -380,9 +484,20 @@ def predict_split(train: list[dict], test: list[dict], model: ModelName, split: 
         for row, index, row_distances in zip(usable_rows, nearest, distances):
             distance = float(row_distances[int(index)])
             label = order[int(index)]
-            cutoff = cutoffs[label]
+            cutoff = float(cutoffs[label])
             predicted = "unknown" if distance > cutoff + _DISTANCE_EPSILON else label
-            predictions.append(_prediction(row, model, split, predicted, distance))
+            predictions.append(
+                _prediction(
+                    row,
+                    model,
+                    split,
+                    predicted,
+                    distance,
+                    candidate=label,
+                    cutoff=cutoff,
+                    radius_ratio=_radius_ratio(distance, cutoff),
+                )
+            )
     return predictions
 
 
@@ -457,38 +572,12 @@ def _truth_map(rows: list[dict]) -> dict[int, str | None]:
 
 
 def score_closed(predictions: list[dict], truth: dict[int, str | None]) -> dict:
-    correct = wrong = rejected = unresolved = missing = 0
-    for prediction in predictions:
-        if prediction.get("status") == "missing features" or prediction.get("predicted") is None:
-            missing += 1
-            continue
-        label = truth.get(int(prediction["take_id"]))
-        if not label:
-            unresolved += 1
-            continue
-        if prediction["predicted"] == "unknown":
-            rejected += 1
-        elif prediction["predicted"] == label:
-            correct += 1
-        else:
-            wrong += 1
-    accepted = correct + wrong
-    decided = accepted + rejected
-    return {
-        "accepted_accuracy": None if accepted == 0 else correct / accepted,
-        "rejection_rate": None if decided == 0 else rejected / decided,
-        "accepted_correct": correct,
-        "accepted_wrong": wrong,
-        "accepted": accepted,
-        "rejected": rejected,
-        "unresolved": unresolved,
-        "missing": missing,
-        "n": decided,
-    }
+    """Closed-set counts. `unknown` is a rejected prediction, not an unresolved label.
 
-
-def score_open(predictions: list[dict], truth: dict[int, str | None]) -> dict:
-    unknown = wrong = unresolved = missing = 0
+    `n` stays the accepted-plus-rejected count and excludes missing features.
+    All-recording accuracy uses right, wrong, unknown, and missing.
+    """
+    right = wrong = unknown = unresolved = missing = 0
     for prediction in predictions:
         if prediction.get("status") == "missing features" or prediction.get("predicted") is None:
             missing += 1
@@ -499,8 +588,59 @@ def score_open(predictions: list[dict], truth: dict[int, str | None]) -> dict:
             continue
         if prediction["predicted"] == "unknown":
             unknown += 1
+        elif prediction["predicted"] == label:
+            right += 1
         else:
             wrong += 1
+    accepted = right + wrong
+    decided = accepted + unknown
+    recordings = accepted + unknown + missing
+    return {
+        "right": right,
+        "wrong": wrong,
+        "unknown": unknown,
+        "missing": missing,
+        "accepted_accuracy": None if accepted == 0 else right / accepted,
+        "all_recording_accuracy": None if recordings == 0 else right / recordings,
+        "accepted": accepted,
+        "recordings": recordings,
+        "rejection_rate": None if decided == 0 else unknown / decided,
+        "accepted_correct": right,
+        "accepted_wrong": wrong,
+        "rejected": unknown,
+        "unresolved": unresolved,
+        "n": decided,
+    }
+
+
+def score_closed_by_class(predictions: list[dict], truth: dict[int, str | None]) -> dict[str, dict]:
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for prediction in predictions:
+        label = truth.get(int(prediction["take_id"]))
+        if not label:
+            continue
+        grouped[label].append(prediction)
+    return {label: score_closed(group, truth) for label, group in sorted(grouped.items())}
+
+
+def score_open(predictions: list[dict], truth: dict[int, str | None]) -> dict:
+    unknown = wrong = unresolved = missing = 0
+    accepted_as: Counter[str] = Counter()
+    for prediction in predictions:
+        if prediction.get("status") == "missing features" or prediction.get("predicted") is None:
+            missing += 1
+            continue
+        label = truth.get(int(prediction["take_id"]))
+        if not label:
+            unresolved += 1
+            continue
+        if prediction["predicted"] == "unknown":
+            unknown += 1
+            continue
+        wrong += 1
+        candidate = prediction.get("candidate") or prediction["predicted"]
+        if candidate and candidate != "unknown":
+            accepted_as[str(candidate)] += 1
     decided = unknown + wrong
     return {
         "n": decided,
@@ -509,6 +649,7 @@ def score_open(predictions: list[dict], truth: dict[int, str | None]) -> dict:
         "unresolved": unresolved,
         "missing": missing,
         "unknown_rate": None if decided == 0 else unknown / decided,
+        "accepted_as": dict(sorted(accepted_as.items())),
     }
 
 
@@ -518,6 +659,7 @@ def _pack_closed(split: dict, truth: dict[int, str | None]) -> str | dict:
     metrics = score_closed(split["predictions"], truth)
     if metrics["n"] == 0:
         return "not run"
+    metrics["by_class"] = score_closed_by_class(split["predictions"], truth)
     return metrics
 
 
@@ -616,58 +758,222 @@ def _closed_models(
     return {model: splitter(rows, model) for model in models}
 
 
-def evaluate_rows(
-    rows: list[dict],
-    prediction_writer: Callable[[list[dict]], None] | None = None,
-    models: tuple[ModelName, ...] = ("audio", "telemetry"),
-) -> dict:
-    """Screen, fit prototypes, write predictions, then score against engine_family."""
-    clean, dirty = screen_takes(rows)
-    truth = _truth_map(rows)
-    dates = sorted({day for row in rows if (day := _day(row))})
-    if not dates:
-        date_range = "none"
-    elif dates[0] == dates[-1]:
-        date_range = dates[0]
-    else:
-        date_range = f"{dates[0]} to {dates[-1]}"
-    fences = sorted({fence_key(row) for row in rows}, key=lambda item: (item[0] is None, item[0], item[1]))
-    fence_text = ", ".join(format_fence(key) for key in fences) if fences else "none"
-    reason_counts = Counter(reason for row in dirty for reason in row["dirty_reasons"])
-    base = {
-        "run_utc": datetime.now(timezone.utc).isoformat(),
-        "takes": len(rows),
-        "date_range": date_range,
-        "fence": fence_text,
-        "wavs_opened": sum(1 for row in rows if _opened(row)),
-        "clean_count": len(clean),
-        "dirty_count": len(dirty),
-        "dirty_reasons": dict(reason_counts),
-        "class_counts_by_hex": f"clean: {_count_phrase(clean)}. resolved: {_count_phrase(rows)}",
-        "clean_take_ids": [int(row["take_id"]) for row in clean],
-        "telemetry_support": telemetry_support_check(rows),
-    }
-    active_models = models
-    if not clean:
-        reason = (
-            "no score. No clean takes. A take is clean only when the wav was opened, the filename "
-            f"clock offset is applied, queue delay is at most {QUEUE_DELAY_MAX_S:g} s, closest "
-            "approach is inside the corrected wav window, no other take's closest approach is in "
-            f"that window, and clip fraction is at most {CLIP_FRACTION_MAX:g}. "
-            f"Resolved labels: {_count_phrase(rows)}."
-        )
-        return {
-            **base,
-            "result": "no score",
-            "reason": reason,
-            "splits": _not_run_splits(active_models),
-            "open_set": "not run",
-            "by_altitude": "not run",
-            "fences": [],
-        }
+def _no_clean_reason(rows: list[dict]) -> str:
+    return (
+        "no score. No clean takes. A take is clean only when the wav was opened, the filename "
+        f"clock offset is applied, queue delay is at most {QUEUE_DELAY_MAX_S:g} s, closest "
+        "approach is inside the corrected wav window, no other take's closest approach is in "
+        f"that window, and clip fraction is at most {CLIP_FRACTION_MAX:g}. "
+        f"Resolved labels: {_count_phrase(rows)}."
+    )
 
+
+def _scope_report(
+    scope: EvaluationScope,
+    result: str,
+    reason: str,
+    models: tuple[ModelName, ...],
+    rows: list[dict] | None = None,
+    splits: dict | None = None,
+    open_set: object = "not run",
+    by_altitude: object = "not run",
+    fences: list[dict] | None = None,
+) -> dict:
+    return {
+        "evaluation_scope": scope,
+        "role": _SCOPE_ROLE[scope],
+        "result": result,
+        "reason": reason,
+        "splits": splits if splits is not None else _not_run_splits(models),
+        "open_set": open_set,
+        "by_altitude": by_altitude,
+        "fences": fences or [],
+        "clean_take_ids": [int(row["take_id"]) for row in (rows or [])],
+    }
+
+
+def _tag_scope(predictions: list[dict], scope: EvaluationScope) -> None:
+    for prediction in predictions:
+        prediction["evaluation_scope"] = scope
+
+
+def _rate(numerator: int, denominator: int) -> float | None:
+    if denominator == 0:
+        return None
+    return numerator / denominator
+
+
+def _decision_summary(predictions: list[dict], truth: dict[int, str | None]) -> dict:
+    metrics = score_closed(predictions, truth)
+    decided = metrics["right"] + metrics["wrong"] + metrics["unknown"]
+    return {
+        "coverage": _rate(metrics["accepted"], decided),
+        "accepted_error": _rate(metrics["wrong"], metrics["accepted"]),
+        "rejection": metrics["rejection_rate"],
+        "all_recording_accuracy": metrics["all_recording_accuracy"],
+    }
+
+
+def _accepted_at(prediction: dict, multiplier: float) -> bool | None:
+    distance = prediction.get("distance")
+    cutoff = prediction.get("cutoff")
+    if distance is None or cutoff is None:
+        return None
+    return float(distance) <= float(cutoff) * multiplier + _DISTANCE_EPSILON
+
+
+def _curve_point(
+    multiplier: float,
+    known: list[dict],
+    held: list[dict],
+    truth: dict[int, str | None],
+    candidate: str,
+) -> dict:
+    known_decided = known_accepted = known_correct = 0
+    for prediction in known:
+        accepted = _accepted_at(prediction, multiplier)
+        if accepted is None:
+            continue
+        known_decided += 1
+        if not accepted:
+            continue
+        known_accepted += 1
+        if truth.get(int(prediction["take_id"])) == candidate:
+            known_correct += 1
+    held_decided = held_accepted = 0
+    for prediction in held:
+        accepted = _accepted_at(prediction, multiplier)
+        if accepted is None:
+            continue
+        held_decided += 1
+        if accepted:
+            held_accepted += 1
+    return {
+        "multiplier": multiplier,
+        "known_coverage": _rate(known_accepted, known_decided),
+        "accepted_accuracy": _rate(known_correct, known_accepted),
+        "held_out_false_accept_rate": _rate(held_accepted, held_decided),
+        "held_out_unknown_rate": _rate(held_decided - held_accepted, held_decided),
+    }
+
+
+def _empty_radius_diagnostics() -> dict:
+    return {
+        "zero_radius_count": 0,
+        "undefined_ratio_count": 0,
+        "by_closed_split": {},
+        "held_out_family": {
+            "unknown": 0,
+            "false_accepts": 0,
+            "unknown_rate": None,
+            "accepted_as": {},
+        },
+        "threshold_curve": {},
+    }
+
+
+def _scrub_nonfinite(value: object) -> object:
+    if isinstance(value, dict):
+        return {str(key): _scrub_nonfinite(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_scrub_nonfinite(item) for item in value]
+    if isinstance(value, np.floating):
+        value = float(value)
+    elif isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _radius_diagnostics(predictions: list[dict], truth: dict[int, str | None]) -> dict:
+    """Post-cutoff audio only. Ratios stay null when a class radius is zero."""
+    audio = [prediction for prediction in predictions if prediction.get("model") == "audio"]
+    zero_radius = 0
+    undefined_ratio = 0
+    for prediction in audio:
+        if prediction.get("distance") is None:
+            continue
+        cutoff = prediction.get("cutoff")
+        ratio = prediction.get("radius_ratio")
+        if cutoff is None:
+            undefined_ratio += 1
+            continue
+        if float(cutoff) == 0.0:
+            zero_radius += 1
+            continue
+        if ratio is None or not isinstance(ratio, (int, float)) or not math.isfinite(float(ratio)):
+            undefined_ratio += 1
+    by_closed_split: dict[str, dict] = {}
+    for split in _CLOSED_SPLITS:
+        group = [prediction for prediction in audio if prediction.get("split") == split]
+        summary = _decision_summary(group, truth)
+        grouped: dict[str, list[dict]] = defaultdict(list)
+        for prediction in group:
+            candidate = prediction.get("candidate")
+            if candidate:
+                grouped[str(candidate)].append(prediction)
+        summary["by_candidate"] = {
+            candidate: _decision_summary(items, truth) for candidate, items in sorted(grouped.items())
+        }
+        by_closed_split[split] = summary
+    held = [prediction for prediction in audio if str(prediction.get("split", "")).startswith("open-set-holdout")]
+    held_score = score_open(held, truth)
+    known = [prediction for prediction in audio if prediction.get("split") in _CLOSED_SPLITS]
+    candidates = sorted({str(prediction["candidate"]) for prediction in audio if prediction.get("candidate")})
+    threshold_curve = {
+        candidate: [
+            _curve_point(
+                multiplier,
+                [prediction for prediction in known if prediction.get("candidate") == candidate],
+                [prediction for prediction in held if prediction.get("candidate") == candidate],
+                truth,
+                candidate,
+            )
+            for multiplier in _CURVE_MULTIPLIERS
+        ]
+        for candidate in candidates
+    }
+    return _scrub_nonfinite(
+        {
+            "zero_radius_count": zero_radius,
+            "undefined_ratio_count": undefined_ratio,
+            "by_closed_split": by_closed_split,
+            "held_out_family": {
+                "unknown": held_score["unknown"],
+                "false_accepts": held_score["wrong"],
+                "unknown_rate": held_score["unknown_rate"],
+                "accepted_as": held_score["accepted_as"],
+            },
+            "threshold_curve": threshold_curve,
+        }
+    )
+
+
+def _evaluate_scope(
+    rows: list[dict],
+    models: tuple[ModelName, ...],
+    evaluation_scope: EvaluationScope,
+    cutoff: datetime,
+) -> tuple[dict, list[dict]]:
+    """Fit one acquisition scope. Empty and under-supported scopes still return no score."""
+    if not rows:
+        report = _scope_report(
+            evaluation_scope,
+            "no score",
+            (
+                "no score. No clean takes in "
+                f"{evaluation_scope} relative to {acquisition_cutoff_text(cutoff)}."
+            ),
+            models,
+        )
+        if evaluation_scope == "post_cutoff":
+            report["radius_diagnostics"] = _empty_radius_diagnostics()
+        return report, []
+
+    truth = _truth_map(rows)
     by_fence: dict[tuple[float | None, float | None], list[dict]] = defaultdict(list)
-    for row in clean:
+    for row in rows:
         by_fence[fence_key(row)].append(row)
 
     predictions: list[dict] = []
@@ -683,7 +989,7 @@ def evaluate_rows(
                     "fence": label,
                     "result": "no score",
                     "reason": _support_reason(group, label),
-                    "splits": _not_run_splits(active_models),
+                    "splits": _not_run_splits(models),
                     "open_set": "not run",
                     "by_altitude": "not run",
                 }
@@ -691,12 +997,12 @@ def evaluate_rows(
             continue
         supported = [row for row in group if _resolved_family(row) in qualified]
         unsupported = [row for row in group if _resolved_family(row) not in qualified and _resolved_family(row)]
-        loho = _closed_models(supported, active_models, leave_one_hex_out)
-        lodo = _closed_models(supported, active_models, leave_one_day_out)
-        open_parts: dict[str, list[dict]] = {model: [] for model in active_models}
+        loho = _closed_models(supported, models, leave_one_hex_out)
+        lodo = _closed_models(supported, models, leave_one_day_out)
+        open_parts: dict[str, list[dict]] = {model: [] for model in models}
         open_meta: list[dict] = []
         if unsupported:
-            for model in active_models:
+            for model in models:
                 fold = predict_split(supported, unsupported, model, "open-set-unsupported")
                 open_parts[model].extend(fold)
                 predictions.extend(fold)
@@ -705,12 +1011,12 @@ def evaluate_rows(
             train = [row for row in supported if _resolved_family(row) != family]
             held = [row for row in supported if _resolved_family(row) == family]
             split_name = f"open-set-holdout-{index}"
-            for model in active_models:
+            for model in models:
                 fold = predict_split(train, held, model, split_name)
                 open_parts[model].extend(fold)
                 predictions.extend(fold)
             open_meta.append({"split": split_name, "kind": "holdout", "held_out": family, "model_splits": True})
-        for model in active_models:
+        for model in models:
             predictions.extend(loho[model]["predictions"])
             predictions.extend(lodo[model]["predictions"])
         planned.append(
@@ -721,31 +1027,31 @@ def evaluate_rows(
                 "lodo": lodo,
                 "open_parts": open_parts,
                 "open_meta": open_meta,
-                "models": active_models,
+                "models": models,
             }
         )
 
-    if prediction_writer is not None and predictions:
-        prediction_writer(predictions)
-
+    _tag_scope(predictions, evaluation_scope)
     if not planned:
         reasons = [item["reason"] for item in fence_reports]
-        return {
-            **base,
-            "result": "no score",
-            "reason": " ".join(reasons) if reasons else "no score. Fewer than two families meet the support rule.",
-            "splits": _not_run_splits(active_models),
-            "open_set": "not run",
-            "by_altitude": "not run",
-            "fences": fence_reports,
-        }
+        report = _scope_report(
+            evaluation_scope,
+            "no score",
+            " ".join(reasons) if reasons else "no score. Fewer than two families meet the support rule.",
+            models,
+            rows,
+            fences=fence_reports,
+        )
+        if evaluation_scope == "post_cutoff":
+            report["radius_diagnostics"] = _radius_diagnostics(predictions, truth)
+        return report, predictions
 
     for plan in planned:
         fence_truth = _truth_map(plan["supported"])
         loho_scores = {model: _pack_closed(plan["loho"][model], fence_truth) for model in plan["models"]}
         lodo_scores = {model: _pack_closed(plan["lodo"][model], fence_truth) for model in plan["models"]}
         audio_loho = plan["loho"].get("audio", {})
-        bands = "not run"
+        bands: object = "not run"
         if audio_loho.get("status") == "run":
             bands = _bands(audio_loho["predictions"], plan["supported"], fence_truth) or "not run"
         open_set = _score_open_plan(plan, truth)
@@ -765,14 +1071,96 @@ def evaluate_rows(
 
     scored = [item for item in fence_reports if item["result"] == "scored"]
     primary = scored[0]
+    report = _scope_report(
+        evaluation_scope,
+        "scored",
+        _scored_reason(fence_reports),
+        models,
+        rows,
+        splits=primary["splits"],
+        open_set=primary["open_set"],
+        by_altitude=primary["by_altitude"],
+        fences=fence_reports,
+    )
+    if evaluation_scope == "post_cutoff":
+        report["radius_diagnostics"] = _radius_diagnostics(predictions, truth)
+    return report, predictions
+
+
+def evaluate_rows(
+    rows: list[dict],
+    prediction_writer: Callable[[list[dict]], None] | None = None,
+    models: tuple[ModelName, ...] = ("audio", "telemetry"),
+    acquisition_cutoff: datetime = DEFAULT_ACQUISITION_CUTOFF,
+) -> dict:
+    """Screen once, then score pre-cutoff, post-cutoff, and mixed diagnostic scopes separately.
+
+    Top-level result, splits, open_set, by_altitude, and fences are the post-cutoff scope.
+    """
+    cutoff = normalize_acquisition_cutoff(acquisition_cutoff)
+    clean, dirty = screen_takes(rows)
+    pre_rows, post_rows, _clean_unassigned = _partition_by_acquisition_era(clean, cutoff)
+    unassigned_rows = [row for row in rows if _started_utc(row) is None]
+    dates = sorted({day for row in rows if (day := _day(row))})
+    if not dates:
+        date_range = "none"
+    elif dates[0] == dates[-1]:
+        date_range = dates[0]
+    else:
+        date_range = f"{dates[0]} to {dates[-1]}"
+    fences = sorted({fence_key(row) for row in rows}, key=lambda item: (item[0] is None, item[0], item[1]))
+    fence_text = ", ".join(format_fence(key) for key in fences) if fences else "none"
+    reason_counts = Counter(reason for row in dirty for reason in row["dirty_reasons"])
+    base = {
+        "schema_version": SCHEMA_VERSION,
+        "score_protocol": SCORE_PROTOCOL,
+        "acquisition_cutoff_utc": acquisition_cutoff_text(cutoff),
+        "headline_scope": "post_cutoff",
+        "run_utc": datetime.now(timezone.utc).isoformat(),
+        "takes": len(rows),
+        "date_range": date_range,
+        "fence": fence_text,
+        "wavs_opened": sum(1 for row in rows if _opened(row)),
+        "clean_count": len(clean),
+        "dirty_count": len(dirty),
+        "dirty_reasons": dict(reason_counts),
+        "class_counts_by_hex": f"clean: {_count_phrase(clean)}. resolved: {_count_phrase(rows)}",
+        "clean_take_ids": [int(row["take_id"]) for row in clean],
+        "telemetry_support": telemetry_support_check(rows),
+        "unassigned_acquisition_time": {
+            "count": len(unassigned_rows),
+            "take_ids": [int(row["take_id"]) for row in unassigned_rows],
+        },
+    }
+    if not clean:
+        reason = _no_clean_reason(rows)
+        pre_report = _scope_report("pre_cutoff", "no score", reason, models)
+        post_report = _scope_report("post_cutoff", "no score", reason, models)
+        post_report["radius_diagnostics"] = _empty_radius_diagnostics()
+        mixed_report = _scope_report("mixed_diagnostic", "no score", reason, models)
+        scoped_predictions: list[dict] = []
+    else:
+        pre_report, pre_predictions = _evaluate_scope(pre_rows, models, "pre_cutoff", cutoff)
+        post_report, post_predictions = _evaluate_scope(post_rows, models, "post_cutoff", cutoff)
+        mixed_report, mixed_predictions = _evaluate_scope(clean, models, "mixed_diagnostic", cutoff)
+        scoped_predictions = post_predictions + pre_predictions + mixed_predictions
+
+    if prediction_writer is not None and scoped_predictions:
+        prediction_writer(scoped_predictions)
+
     return {
         **base,
-        "result": "scored",
-        "reason": _scored_reason(fence_reports),
-        "splits": primary["splits"],
-        "open_set": primary["open_set"],
-        "by_altitude": primary["by_altitude"],
-        "fences": fence_reports,
+        "result": post_report["result"],
+        "reason": post_report["reason"],
+        "splits": post_report["splits"],
+        "open_set": post_report["open_set"],
+        "by_altitude": post_report["by_altitude"],
+        "fences": post_report["fences"],
+        "by_acquisition_era": {
+            "pre_cutoff": pre_report,
+            "post_cutoff": post_report,
+        },
+        "diagnostic_mixed": mixed_report,
     }
 
 
@@ -783,7 +1171,14 @@ def _score_open_plan(plan: dict, truth: dict[int, str | None]) -> dict:
         by_split[str(prediction["split"])].append(prediction)
     unsupported = score_open(by_split.get("open-set-unsupported", []), truth)
     if not by_split.get("open-set-unsupported"):
-        unsupported = {"status": "none", "n": 0, "unknown": 0, "wrong": 0, "unknown_rate": None}
+        unsupported = {
+            "status": "none",
+            "n": 0,
+            "unknown": 0,
+            "wrong": 0,
+            "unknown_rate": None,
+            "accepted_as": {},
+        }
     holdouts = []
     for meta in plan["open_meta"]:
         if meta["kind"] != "holdout":
@@ -858,9 +1253,26 @@ def _ids(record: dict) -> str:
     return ",".join(str(take_id) for take_id in ids)
 
 
+def _protocol_key(record: dict) -> tuple[str, str] | None:
+    if record.get("score_protocol") != SCORE_PROTOCOL:
+        return None
+    if record.get("headline_scope") != "post_cutoff":
+        return None
+    cutoff = record.get("acquisition_cutoff_utc")
+    if not isinstance(cutoff, str) or not cutoff:
+        return None
+    return ("post_cutoff", cutoff)
+
+
 def compare_runs(previous: dict | None, current: dict) -> str:
     if previous is None:
         return "No previous row."
+    previous_key = _protocol_key(previous)
+    current_key = _protocol_key(current)
+    if previous_key is None or current_key is None:
+        return "Not compared: legacy mixed diagnostic is not a current post-cutoff score."
+    if previous_key != current_key:
+        return "Not compared: acquisition cutoff or scope differs."
     notes: list[str] = []
     if previous.get("result") != current.get("result"):
         notes.append(f"result {previous.get('result')} -> {current.get('result')}")
@@ -904,6 +1316,92 @@ def _accuracy(record: dict, model: str) -> float | None:
     return float(value)
 
 
+def _format_rate(value: object) -> str:
+    if value is None:
+        return "n/a"
+    return f"{float(value):.3f}"
+
+
+def _format_closed_detail(metrics: object) -> str:
+    if not isinstance(metrics, dict):
+        return "not run"
+    return (
+        f"right {int(metrics.get('right', 0))} "
+        f"wrong {int(metrics.get('wrong', 0))} "
+        f"unknown {int(metrics.get('unknown', 0))} "
+        f"missing {int(metrics.get('missing', 0))} "
+        f"accepted accuracy {_format_rate(metrics.get('accepted_accuracy'))} "
+        f"all-recording accuracy {_format_rate(metrics.get('all_recording_accuracy'))}"
+    )
+
+
+def _history_result(record: dict) -> str:
+    result = str(record.get("result") or "")
+    if _protocol_key(record) is None:
+        return f"{result}; legacy mixed diagnostic" if result else "legacy mixed diagnostic"
+    return result
+
+
+def _append_scope_section(lines: list[str], heading: str, scope: object) -> None:
+    lines.append(heading)
+    lines.append("")
+    if not isinstance(scope, dict):
+        lines.append("no score")
+        lines.append("")
+        return
+    lines.append(str(scope.get("reason") or scope.get("result") or "no score"))
+    lines.append("")
+    if scope.get("result") != "scored":
+        lines.append("no score")
+        lines.append("")
+        return
+    splits = scope.get("splits")
+    for split_name, label in (
+        ("leave_one_hex_out", "leave-one-hex-out"),
+        ("leave_one_day_out", "leave-one-day-out"),
+    ):
+        branch = splits.get(split_name) if isinstance(splits, dict) else None
+        for model in ("audio", "telemetry"):
+            metrics = branch.get(model) if isinstance(branch, dict) else "not run"
+            lines.append(f"{label} {model}: {_format_closed_detail(metrics)}")
+            by_class = metrics.get("by_class") if isinstance(metrics, dict) else None
+            if isinstance(by_class, dict):
+                for family, class_metrics in by_class.items():
+                    lines.append(f"{label} {model} {family}: {_format_closed_detail(class_metrics)}")
+    lines.append("")
+    if heading.startswith("### Current"):
+        diagnostics = scope.get("radius_diagnostics")
+        if isinstance(diagnostics, dict):
+            lines.append(
+                "Post-cutoff reject diagnostics "
+                f"(zero-radius {int(diagnostics.get('zero_radius_count') or 0)}, "
+                f"undefined-ratio {int(diagnostics.get('undefined_ratio_count') or 0)})."
+            )
+            curve = diagnostics.get("threshold_curve")
+            if isinstance(curve, dict):
+                for family, points in curve.items():
+                    if not isinstance(points, list):
+                        continue
+                    current = next((point for point in points if point.get("multiplier") == 1.0), None)
+                    if not isinstance(current, dict):
+                        continue
+                    lines.append(
+                        f"- {family} radius multiplier 1.0: "
+                        f"known coverage {_format_rate(current.get('known_coverage'))}, "
+                        f"accepted accuracy {_format_rate(current.get('accepted_accuracy'))}, "
+                        f"held-out false accept {_format_rate(current.get('held_out_false_accept_rate'))}, "
+                        f"held-out unknown {_format_rate(current.get('held_out_unknown_rate'))}"
+                    )
+            lines.append("")
+        bands = scope.get("by_altitude")
+        if isinstance(bands, dict) and bands:
+            lines.append("Leave-one-hex-out audio by altitude band:")
+            lines.append("")
+            for name, metrics in bands.items():
+                lines.append(f"- {name}: {format_scores(metrics)}")
+            lines.append("")
+
+
 def render_run_markdown(records: list[dict]) -> str:
     lines = [
         "# Classifier runs",
@@ -940,7 +1438,7 @@ def render_run_markdown(records: list[dict]) -> str:
                 open_set=open_set,
                 support=(record.get("telemetry_support") or {}).get("result") or "no score",
                 ids=_ids(record),
-                result=result or "",
+                result=_history_result(record),
             )
         )
     latest = records[-1] if records else {}
@@ -950,6 +1448,29 @@ def render_run_markdown(records: list[dict]) -> str:
     if latest.get("data_note"):
         lines.append(str(latest["data_note"]))
         lines.append("")
+    if _protocol_key(latest) is None:
+        lines.append("Legacy mixed diagnostic. This run has no acquisition-era split.")
+        lines.append("")
+    else:
+        lines.append(
+            "Closed-set unknown is a rejected prediction. "
+            "Accepted accuracy is right/(right+wrong). "
+            "All-recording accuracy is right/(right+wrong+unknown+missing)."
+        )
+        lines.append("")
+        lines.append(
+            f"Acquisition cutoff {latest.get('acquisition_cutoff_utc')} "
+            f"headline {latest.get('headline_scope')}."
+        )
+        lines.append("")
+        eras = latest.get("by_acquisition_era") if isinstance(latest.get("by_acquisition_era"), dict) else {}
+        _append_scope_section(lines, "### Current post-cutoff", eras.get("post_cutoff"))
+        _append_scope_section(lines, "### Historical pre-cutoff", eras.get("pre_cutoff"))
+        lines.append("### Diagnostic only")
+        lines.append("")
+        lines.append("Scope mixed_diagnostic is diagnostic only and is not the current score.")
+        lines.append("")
+        _append_scope_section(lines, "#### Mixed diagnostic", latest.get("diagnostic_mixed"))
     support = latest.get("telemetry_support") or {}
     lines.append(str(support.get("text") or "Telemetry support check: no score. This check is not an accuracy."))
     lines.append("")
@@ -959,13 +1480,6 @@ def render_run_markdown(records: list[dict]) -> str:
     if dirty:
         listed = ", ".join(f"{name} {count}" for name, count in sorted(dirty.items()))
         lines.append(f"Dirty takes: {latest.get('dirty_count', 0)} ({listed}). They are not in the clean accuracy.")
-        lines.append("")
-    bands = latest.get("by_altitude")
-    if isinstance(bands, dict) and bands:
-        lines.append("Leave-one-hex-out audio by altitude band:")
-        lines.append("")
-        for name, metrics in bands.items():
-            lines.append(f"- {name}: {format_scores(metrics)}")
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
@@ -998,10 +1512,11 @@ def write_run_log(out_dir: Path, record: dict) -> Path:
             if isinstance(stored, list):
                 history = [item for item in stored if isinstance(item, dict)]
     current = dict(record)
+    current["schema_version"] = SCHEMA_VERSION
     prior = history[-1] if history else None
     current["compared_with_previous"] = compare_runs(prior, current)
     history.append(current)
-    payload = {"latest": current, "history": history}
+    payload = {"schema_version": SCHEMA_VERSION, "latest": current, "history": history}
     json_path.write_text(json.dumps(_jsonable(payload), indent=2) + "\n")
     markdown_path = out_dir / "classifier_run.md"
     markdown_path.write_text(render_run_markdown(history))

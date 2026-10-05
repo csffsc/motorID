@@ -12,30 +12,38 @@ from unittest.mock import patch
 
 import numpy as np
 
-from classify_passes import run
+from classify_passes import main, run
 from motorid_features.build import build, resolve_wav, wav_worker_count
 from motorid_features.progress import Progress
 from motorid_features.classify import (
     AUDIO_FEATURES,
+    DEFAULT_ACQUISITION_CUTOFF,
     IDENTITY_FIELDS,
     TELEMETRY_FEATURES,
     apply_scale,
+    compare_runs,
     evaluate_rows,
     leave_one_day_out,
     leave_one_hex_out,
-    REJECT_PERCENTILE,
+    parse_acquisition_cutoff,
     prediction_log_is_blind,
     predict_split,
+    REJECT_PERCENTILE,
     render_run_markdown,
+    score_closed,
+    score_closed_by_class,
     screen_takes,
     telemetry_support_check,
     training_scale,
+    write_run_log,
 )
 
 JET_AUDIO = (0.1, 0.2, 0.5, 0.2, 1500.0, 0.05, 4000.0, 30.0, 2.0)
 PISTON_AUDIO = (0.4, 0.4, 0.15, 0.05, 800.0, 0.02, 1800.0, 70.0, 25.0)
 JET_TRACK = (3.1, 9000.0, 280.0)
 PISTON_TRACK = (2.1, 2500.0, 70.0)
+PRE_DAYS = (date(2026, 9, 23), date(2026, 9, 24))
+POST_DAYS = (date(2026, 9, 29), date(2026, 9, 30))
 
 
 def _row(
@@ -93,8 +101,7 @@ def _family_rows(
     return rows
 
 
-def _two_families(wav: int = 1, audio_same: bool = False) -> list[dict]:
-    days = (date(2026, 9, 23), date(2026, 9, 24))
+def _two_families(wav: int = 1, audio_same: bool = False, days: tuple[date, ...] = POST_DAYS) -> list[dict]:
     piston_audio = JET_AUDIO if audio_same else PISTON_AUDIO
     rows = _family_rows("jet", ("J1", "J2", "J3"), days, JET_AUDIO, JET_TRACK, 1, wav=wav)
     rows.extend(_family_rows("piston", ("P1", "P2", "P3"), days, piston_audio, PISTON_TRACK, len(rows) + 1, wav=wav))
@@ -130,8 +137,7 @@ class ScreenTests(unittest.TestCase):
 
 class SupportTests(unittest.TestCase):
     def test_no_score_without_two_families(self) -> None:
-        days = (date(2026, 9, 23), date(2026, 9, 24))
-        rows = _family_rows("jet", ("J1", "J2", "J3"), days, JET_AUDIO, JET_TRACK, 1)
+        rows = _family_rows("jet", ("J1", "J2", "J3"), POST_DAYS, JET_AUDIO, JET_TRACK, 1)
         result = evaluate_rows(rows)
         self.assertEqual(result["result"], "no score")
         self.assertEqual(result["splits"]["leave_one_hex_out"]["audio"], "not run")
@@ -142,18 +148,20 @@ class SupportTests(unittest.TestCase):
         self.assertIn("Telemetry support check", text)
 
     def test_no_score_on_one_day_or_too_few_hexes(self) -> None:
-        one_day = _family_rows("jet", ("J1", "J2", "J3"), (date(2026, 9, 23),), JET_AUDIO, JET_TRACK, 1)
+        one_day = _family_rows("jet", ("J1", "J2", "J3"), (date(2026, 9, 29),), JET_AUDIO, JET_TRACK, 1)
         one_day.extend(
-            _family_rows("piston", ("P1", "P2", "P3"), (date(2026, 9, 23),), PISTON_AUDIO, PISTON_TRACK, 10)
+            _family_rows("piston", ("P1", "P2", "P3"), (date(2026, 9, 29),), PISTON_AUDIO, PISTON_TRACK, 10)
         )
         self.assertEqual(evaluate_rows(one_day)["result"], "no score")
         self.assertEqual(leave_one_day_out(one_day, "audio")["status"], "not run")
-        few_hexes = _family_rows("jet", ("J1", "J2"), (date(2026, 9, 23), date(2026, 9, 24)), JET_AUDIO, JET_TRACK, 1)
+        post = evaluate_rows(one_day)["by_acquisition_era"]["post_cutoff"]["splits"]["leave_one_day_out"]["audio"]
+        self.assertEqual(post, "not run")
+        few_hexes = _family_rows("jet", ("J1", "J2"), POST_DAYS, JET_AUDIO, JET_TRACK, 1)
         few_hexes.extend(
             _family_rows(
                 "piston",
                 ("P1", "P2"),
-                (date(2026, 9, 23), date(2026, 9, 24)),
+                POST_DAYS,
                 PISTON_AUDIO,
                 PISTON_TRACK,
                 20,
@@ -164,13 +172,12 @@ class SupportTests(unittest.TestCase):
         self.assertEqual(leave_one_hex_out([few_hexes[0]], "telemetry")["status"], "not run")
 
     def test_fences_are_not_pooled(self) -> None:
-        days = (date(2026, 9, 23), date(2026, 9, 24))
-        rows = _family_rows("jet", ("J1", "J2", "J3"), days, JET_AUDIO, JET_TRACK, 1, fence=(4.0, 10000))
+        rows = _family_rows("jet", ("J1", "J2", "J3"), POST_DAYS, JET_AUDIO, JET_TRACK, 1, fence=(4.0, 10000))
         rows.extend(
             _family_rows(
                 "piston",
                 ("P1", "P2", "P3"),
-                days,
+                POST_DAYS,
                 PISTON_AUDIO,
                 PISTON_TRACK,
                 20,
@@ -297,8 +304,15 @@ class PrototypeTests(unittest.TestCase):
         saved: list[dict] = []
         result = evaluate_rows(rows, prediction_writer=saved.extend)
         self.assertEqual(result["result"], "scored")
+        self.assertEqual(result["headline_scope"], "post_cutoff")
         self.assertTrue(prediction_log_is_blind(saved))
         self.assertTrue(saved)
+        identities = [
+            (item["take_id"], item["model"], item["split"], item["evaluation_scope"]) for item in saved
+        ]
+        self.assertEqual(len(identities), len(set(identities)))
+        self.assertIn("post_cutoff", {item["evaluation_scope"] for item in saved})
+        self.assertIn("mixed_diagnostic", {item["evaluation_scope"] for item in saved})
         audio = result["splits"]["leave_one_hex_out"]["audio"]
         track = result["splits"]["leave_one_hex_out"]["telemetry"]
         self.assertEqual(audio["accepted_accuracy"], 1.0)
@@ -511,6 +525,419 @@ class WavPoolTests(unittest.TestCase):
             self.assertEqual(parallel_centroids, serial_centroids)
             self.assertEqual(parallel_centroids[0][2], 1)
             self.assertEqual(parallel_centroids[1][2], 1)
+
+
+def _prediction_key(prediction: dict) -> tuple:
+    return (
+        prediction["take_id"],
+        prediction["model"],
+        prediction["split"],
+        prediction.get("evaluation_scope"),
+    )
+
+
+def _audio_predictions(predictions: list[dict]) -> list[dict]:
+    return sorted((item for item in predictions if item["model"] == "audio"), key=_prediction_key)
+
+
+def _telemetry_predictions(predictions: list[dict]) -> list[dict]:
+    return sorted((item for item in predictions if item["model"] == "telemetry"), key=_prediction_key)
+
+
+def _post_scope(record: dict) -> dict:
+    return record["by_acquisition_era"]["post_cutoff"]
+
+
+def _collect(rows: list[dict], **kwargs) -> tuple[dict, list[dict]]:
+    saved: list[dict] = []
+    record = evaluate_rows(rows, prediction_writer=saved.extend, **kwargs)
+    return record, saved
+
+
+def _write_passes(path: Path, rows: list[dict]) -> None:
+    keys = sorted({key for row in rows for key in row})
+    connection = sqlite3.connect(path)
+    column_sql = ", ".join(f"{key} TEXT" for key in keys)
+    connection.execute(f"CREATE TABLE passes ({column_sql})")
+    placeholders = ", ".join("?" for _ in keys)
+    for row in rows:
+        connection.execute(
+            f"INSERT INTO passes ({', '.join(keys)}) VALUES ({placeholders})",
+            [None if row.get(key) is None else str(row.get(key)) for key in keys],
+        )
+    connection.commit()
+    connection.close()
+
+
+class AcquisitionEraTests(unittest.TestCase):
+    def test_cutoff_boundaries_and_timezone_parsing(self) -> None:
+        self.assertEqual(parse_acquisition_cutoff("2026-09-29T00:00:00Z"), DEFAULT_ACQUISITION_CUTOFF)
+        self.assertEqual(parse_acquisition_cutoff("2026-09-29T05:00:00+05:00"), DEFAULT_ACQUISITION_CUTOFF)
+        self.assertEqual(parse_acquisition_cutoff("2026-09-28T19:00:00-05:00"), DEFAULT_ACQUISITION_CUTOFF)
+        with self.assertRaises(ValueError):
+            parse_acquisition_cutoff("2026-09-29T00:00:00")
+        with self.assertRaises(ValueError):
+            evaluate_rows([], acquisition_cutoff=datetime(2026, 9, 29))
+
+        before = _row(1, "J1", "jet", date(2026, 9, 28), 18)
+        exact = _row(2, "J2", "jet", date(2026, 9, 29), 0)
+        exact["started_at"] = "2026-09-29T00:00:00+00:00"
+        exact["cpa_time"] = "2026-09-29T00:00:10+00:00"
+        offset = _row(3, "J3", "jet", date(2026, 9, 28), 12)
+        offset["started_at"] = "2026-09-29T03:00:00+04:00"
+        offset["cpa_time"] = "2026-09-28T23:00:10+00:00"
+        naive = _row(4, "P1", "piston", date(2026, 9, 28), 8)
+        naive["started_at"] = "2026-09-28T08:00:00"
+        naive["cpa_time"] = "2026-09-28T08:00:10"
+        missing = _row(5, "P2", "piston", date(2026, 9, 29), 5)
+        missing["started_at"] = None
+        malformed = _row(6, "P3", "piston", date(2026, 9, 29), 6)
+        malformed["started_at"] = "not-a-timestamp"
+        result = evaluate_rows([before, exact, offset, naive, missing, malformed])
+        pre_ids = result["by_acquisition_era"]["pre_cutoff"]["clean_take_ids"]
+        post_ids = result["by_acquisition_era"]["post_cutoff"]["clean_take_ids"]
+        mixed_ids = result["diagnostic_mixed"]["clean_take_ids"]
+        self.assertEqual(pre_ids, [1, 3, 4])
+        self.assertEqual(post_ids, [2])
+        self.assertEqual(mixed_ids, [1, 2, 3, 4])
+        self.assertEqual(result["unassigned_acquisition_time"]["count"], 2)
+        self.assertEqual(result["unassigned_acquisition_time"]["take_ids"], [5, 6])
+        self.assertNotIn(5, pre_ids + post_ids)
+        self.assertNotIn(6, pre_ids + post_ids)
+
+    def test_both_eras_always_exist(self) -> None:
+        pre_only = evaluate_rows(_two_families(days=PRE_DAYS))
+        self.assertEqual(set(pre_only["by_acquisition_era"]), {"pre_cutoff", "post_cutoff"})
+        self.assertEqual(pre_only["by_acquisition_era"]["pre_cutoff"]["result"], "scored")
+        self.assertEqual(pre_only["by_acquisition_era"]["post_cutoff"]["result"], "no score")
+        self.assertEqual(pre_only["result"], "no score")
+        self.assertEqual(pre_only["headline_scope"], "post_cutoff")
+
+        post_only = evaluate_rows(_two_families())
+        self.assertEqual(post_only["by_acquisition_era"]["post_cutoff"]["result"], "scored")
+        self.assertEqual(post_only["by_acquisition_era"]["pre_cutoff"]["result"], "no score")
+        self.assertEqual(post_only["result"], "scored")
+        self.assertEqual(post_only["splits"], post_only["by_acquisition_era"]["post_cutoff"]["splits"])
+
+    def test_pre_cutoff_rows_do_not_change_post_predictions(self) -> None:
+        post = _two_families()
+        shifted = tuple(1_000_000.0 + index for index in range(len(AUDIO_FEATURES)))
+        pre = _family_rows("jet", ("A1", "A2", "A3"), PRE_DAYS, shifted, (50.0, 100.0, 10.0), 100)
+        pre.extend(
+            _family_rows(
+                "piston",
+                ("B1", "B2", "B3"),
+                PRE_DAYS,
+                tuple(-1_000_000.0 - index for index in range(len(AUDIO_FEATURES))),
+                (0.1, 100.0, 5.0),
+                200,
+            )
+        )
+        alone, alone_predictions = _collect(post)
+        mixed, mixed_predictions = _collect(post + pre)
+        self.assertEqual(_post_scope(alone), _post_scope(mixed))
+        self.assertEqual(alone["splits"], mixed["splits"])
+        self.assertEqual(alone["open_set"], mixed["open_set"])
+        self.assertEqual(alone["by_altitude"], mixed["by_altitude"])
+        self.assertEqual(alone["fences"], mixed["fences"])
+        alone_post = [item for item in alone_predictions if item["evaluation_scope"] == "post_cutoff"]
+        mixed_post = [item for item in mixed_predictions if item["evaluation_scope"] == "post_cutoff"]
+        self.assertEqual(sorted(alone_post, key=_prediction_key), sorted(mixed_post, key=_prediction_key))
+        self.assertNotEqual(
+            alone["diagnostic_mixed"]["clean_take_ids"],
+            mixed["diagnostic_mixed"]["clean_take_ids"],
+        )
+        removed, removed_predictions = _collect(post)
+        removed_post = [item for item in removed_predictions if item["evaluation_scope"] == "post_cutoff"]
+        self.assertEqual(sorted(removed_post, key=_prediction_key), sorted(alone_post, key=_prediction_key))
+
+    def test_closed_set_counts_and_both_accuracies(self) -> None:
+        predictions = [
+            {"take_id": 1, "predicted": "jet"},
+            {"take_id": 2, "predicted": "piston"},
+            {"take_id": 3, "predicted": "unknown"},
+            {"take_id": 4, "predicted": None, "status": "missing features"},
+            {"take_id": 5, "predicted": "piston"},
+            {"take_id": 6, "predicted": "jet"},
+            {"take_id": 7, "predicted": "unknown"},
+            {"take_id": 8, "predicted": None, "status": "missing features"},
+            {"take_id": 9, "predicted": "jet"},
+        ]
+        truth = {
+            1: "jet",
+            2: "jet",
+            3: "jet",
+            4: "jet",
+            5: "piston",
+            6: "piston",
+            7: "piston",
+            8: "piston",
+        }
+        metrics = score_closed(predictions, truth)
+        self.assertEqual(metrics["right"], 2)
+        self.assertEqual(metrics["wrong"], 2)
+        self.assertEqual(metrics["unknown"], 2)
+        self.assertEqual(metrics["missing"], 2)
+        self.assertEqual(metrics["unresolved"], 1)
+        self.assertEqual(metrics["accepted_accuracy"], 0.5)
+        self.assertEqual(metrics["all_recording_accuracy"], 0.25)
+        self.assertEqual(metrics["recordings"], 8)
+        self.assertEqual(metrics["n"], 6)
+        self.assertNotEqual(metrics["n"], metrics["recordings"])
+        self.assertEqual(metrics["accepted_correct"], metrics["right"])
+        self.assertEqual(metrics["accepted_wrong"], metrics["wrong"])
+        self.assertEqual(metrics["rejected"], metrics["unknown"])
+        by_class = score_closed_by_class(predictions, truth)
+        self.assertEqual(by_class["jet"]["right"], 1)
+        self.assertEqual(by_class["jet"]["wrong"], 1)
+        self.assertEqual(by_class["jet"]["unknown"], 1)
+        self.assertEqual(by_class["jet"]["missing"], 1)
+        self.assertEqual(by_class["jet"]["accepted_accuracy"], 0.5)
+        self.assertEqual(by_class["jet"]["all_recording_accuracy"], 0.25)
+        self.assertEqual(by_class["piston"]["right"], 1)
+        self.assertEqual(by_class["piston"]["wrong"], 1)
+        self.assertEqual(by_class["piston"]["unknown"], 1)
+        self.assertEqual(by_class["piston"]["missing"], 1)
+        for field in ("right", "wrong", "unknown", "missing"):
+            self.assertEqual(sum(item[field] for item in by_class.values()), metrics[field])
+
+    def test_era_class_split_reporting(self) -> None:
+        rows = _family_rows("jet", ("J1", "J2", "J3"), PRE_DAYS, JET_AUDIO, JET_TRACK, 1)
+        rows.extend(_family_rows("piston", ("P1", "P2", "P3"), PRE_DAYS, PISTON_AUDIO, PISTON_TRACK, 100))
+        rows.extend(_family_rows("jet", ("J1", "J2", "J3"), POST_DAYS, JET_AUDIO, JET_TRACK, 200))
+        rows.extend(_family_rows("piston", ("P1", "P2", "P3"), POST_DAYS, PISTON_AUDIO, PISTON_TRACK, 300))
+        result = evaluate_rows(rows)
+        self.assertEqual(result["splits"], result["by_acquisition_era"]["post_cutoff"]["splits"])
+        for era in ("pre_cutoff", "post_cutoff"):
+            splits = result["by_acquisition_era"][era]["splits"]
+            for split_name in ("leave_one_hex_out", "leave_one_day_out"):
+                for model in ("audio", "telemetry"):
+                    metrics = splits[split_name][model]
+                    self.assertIn("by_class", metrics)
+                    self.assertEqual(set(metrics["by_class"]), {"jet", "piston"})
+                    class_recordings = 0
+                    for class_metrics in metrics["by_class"].values():
+                        class_recordings += (
+                            class_metrics["right"]
+                            + class_metrics["wrong"]
+                            + class_metrics["unknown"]
+                            + class_metrics["missing"]
+                        )
+                        self.assertEqual(
+                            class_metrics["accepted_accuracy"],
+                            None
+                            if class_metrics["right"] + class_metrics["wrong"] == 0
+                            else class_metrics["right"] / (class_metrics["right"] + class_metrics["wrong"]),
+                        )
+                    self.assertEqual(class_recordings, metrics["recordings"])
+        text = render_run_markdown([result])
+        current_at = text.index("### Current post-cutoff")
+        historical_at = text.index("### Historical pre-cutoff")
+        diagnostic_at = text.index("### Diagnostic only")
+        self.assertLess(current_at, historical_at)
+        self.assertLess(historical_at, diagnostic_at)
+        current = text[current_at:historical_at]
+        historical = text[historical_at:diagnostic_at]
+        diagnostic = text[diagnostic_at:]
+        for section in (current, historical):
+            for token in ("right", "wrong", "unknown", "missing", "accepted accuracy", "all-recording accuracy"):
+                self.assertIn(token, section)
+            self.assertIn("audio", section)
+            self.assertIn("telemetry", section)
+        self.assertIn("mixed_diagnostic", diagnostic)
+        self.assertNotIn("mixed_diagnostic", text[:diagnostic_at])
+        self.assertEqual(result["diagnostic_mixed"]["role"], "diagnostic_only")
+
+    def test_telemetry_features_do_not_change_audio_predictions(self) -> None:
+        rows = _two_families()
+        _, first = _collect(rows)
+        for row in rows:
+            row["cpa_ground_km"], row["cpa_alt_ft"], row["cpa_gs_kt"] = JET_TRACK
+        _, second = _collect(rows)
+        self.assertEqual(_audio_predictions(first), _audio_predictions(second))
+        self.assertNotEqual(_telemetry_predictions(first), _telemetry_predictions(second))
+        self.assertTrue(set(AUDIO_FEATURES).isdisjoint(TELEMETRY_FEATURES))
+
+    def test_post_cutoff_reject_diagnostics_stay_blind(self) -> None:
+        self.assertEqual(REJECT_PERCENTILE, 95.0)
+        day = date(2026, 9, 29)
+        train = [_row(index, "J1", "jet", day, index, JET_AUDIO, JET_TRACK) for index in range(1, 5)]
+        train.extend(_row(index, "P1", "piston", day, index, PISTON_AUDIO, PISTON_TRACK) for index in range(5, 9))
+        far_audio = tuple(100.0 for _ in AUDIO_FEATURES)
+        far = _row(11, "J8", "jet", day, 11, far_audio, JET_TRACK)
+        rejected = predict_split(train, [far], "audio", "unit")[0]
+        self.assertEqual(rejected["predicted"], "unknown")
+        self.assertIsInstance(rejected["candidate"], str)
+        self.assertIsNotNone(rejected["cutoff"])
+        self.assertTrue(prediction_log_is_blind([rejected]))
+        for field in ("engine_family", "icao24", "hex", "reg", "callsign", "manufacturer"):
+            self.assertNotIn(field, rejected)
+
+        result = evaluate_rows(_two_families(audio_same=True))
+        post = _post_scope(result)
+        self.assertEqual(post["role"], "current")
+        for item in post["open_set"]["leave_one_class"]:
+            self.assertEqual(sum(item["accepted_as"].values()), item["wrong"])
+            self.assertGreater(item["wrong"], 0)
+        curve = post["radius_diagnostics"]["threshold_curve"]
+        self.assertTrue(curve)
+        for points in curve.values():
+            self.assertTrue(any(point["multiplier"] == 1.0 for point in points))
+        encoded = json.dumps(post["radius_diagnostics"])
+        self.assertNotIn("NaN", encoded)
+        self.assertNotIn("Infinity", encoded)
+
+        zeros = tuple(0.0 for _ in AUDIO_FEATURES)
+        ones = tuple(1.0 for _ in AUDIO_FEATURES)
+        flat = _family_rows("jet", ("J1", "J2", "J3"), POST_DAYS, zeros, JET_TRACK, 1)
+        flat.extend(_family_rows("piston", ("P1", "P2", "P3"), POST_DAYS, ones, PISTON_TRACK, 50))
+        flat_result, flat_predictions = _collect(flat)
+        post_audio = [
+            item
+            for item in flat_predictions
+            if item["evaluation_scope"] == "post_cutoff" and item["model"] == "audio" and item.get("distance") is not None
+        ]
+        self.assertTrue(post_audio)
+        self.assertTrue(all(item["cutoff"] == 0.0 for item in post_audio))
+        self.assertTrue(all(item["radius_ratio"] is None for item in post_audio))
+        diagnostics = _post_scope(flat_result)["radius_diagnostics"]
+        self.assertGreater(diagnostics["zero_radius_count"], 0)
+        flat_text = json.dumps(diagnostics)
+        self.assertNotIn("NaN", flat_text)
+        self.assertNotIn("Infinity", flat_text)
+
+    def test_legacy_history_is_preserved_and_not_compared(self) -> None:
+        current = evaluate_rows(_two_families())
+        legacy = {
+            "run_utc": "2026-09-23T00:00:00+00:00",
+            "result": "scored",
+            "clean_count": 4,
+            "splits": {
+                "leave_one_hex_out": {
+                    "audio": {"accepted_accuracy": 0.25, "n": 4},
+                    "telemetry": {"accepted_accuracy": 0.9, "n": 4},
+                }
+            },
+        }
+        skipped = compare_runs(legacy, current)
+        self.assertIn("legacy", skipped)
+        self.assertNotIn("->", skipped)
+        self.assertNotIn("0.250", skipped)
+        other_cutoff = json.loads(json.dumps(current))
+        other_cutoff["acquisition_cutoff_utc"] = "2026-08-01T00:00:00+00:00"
+        other_cutoff["splits"]["leave_one_hex_out"]["audio"]["accepted_accuracy"] = 0.1
+        cutoff_note = compare_runs(current, other_cutoff)
+        self.assertIn("cutoff", cutoff_note)
+        self.assertNotIn("->", cutoff_note)
+        self.assertNotIn("0.100", cutoff_note)
+        changed = json.loads(json.dumps(current))
+        changed["splits"]["leave_one_hex_out"]["audio"]["accepted_accuracy"] = 0.5
+        self.assertIn("->", compare_runs(current, changed))
+
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            payload = {"latest": legacy, "history": [legacy]}
+            (out / "classifier_run.json").write_text(json.dumps(payload, indent=2) + "\n")
+            write_run_log(out, current)
+            saved = json.loads((out / "classifier_run.json").read_text())
+            self.assertEqual(saved["schema_version"], 2)
+            self.assertEqual(saved["history"][0], legacy)
+            self.assertEqual(saved["history"][1]["schema_version"], 2)
+            self.assertEqual(saved["latest"]["headline_scope"], "post_cutoff")
+            text = (out / "classifier_run.md").read_text()
+            self.assertIn("legacy mixed diagnostic", text)
+            self.assertNotIn("0.250 ->", text)
+            self.assertIn("### Diagnostic only", text)
+
+    def test_cli_forwards_cutoff_and_prints_post_cutoff_result(self) -> None:
+        empty = evaluate_rows([])
+        self.assertEqual(empty["acquisition_cutoff_utc"], "2026-09-29T00:00:00+00:00")
+        self.assertEqual(empty["headline_scope"], "post_cutoff")
+        self.assertEqual(empty["schema_version"], 2)
+        self.assertEqual(empty["score_protocol"], "acquisition-era-v1")
+        self.assertIn("pre_cutoff", empty["by_acquisition_era"])
+        self.assertIn("post_cutoff", empty["by_acquisition_era"])
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            db = root / "motorid.sqlite"
+            db.write_bytes(b"")
+            wav_dir = root / "wavs"
+            wav_dir.mkdir()
+            out = root / "out"
+            out.mkdir()
+            _write_passes(out / "passes.sqlite", _two_families(days=PRE_DAYS))
+            argv = [
+                "classify_passes.py",
+                "--db",
+                str(db),
+                "--wav-dir",
+                str(wav_dir),
+                "--out",
+                str(out),
+                "--reuse",
+                "--acquisition-cutoff",
+                "2026-09-29T00:00:00",
+            ]
+            with patch("sys.argv", argv), patch("sys.stderr", io.StringIO()) as stderr:
+                with self.assertRaises(SystemExit) as caught:
+                    main()
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("timezone", stderr.getvalue().lower())
+
+            with patch("classify_passes.build") as build_mock:
+                default_record = run(
+                    db,
+                    wav_dir,
+                    out,
+                    reuse=True,
+                    acquisition_cutoff=parse_acquisition_cutoff("2026-09-29T00:00:00Z"),
+                )
+                build_mock.assert_not_called()
+            self.assertEqual(default_record["acquisition_cutoff_utc"], "2026-09-29T00:00:00+00:00")
+            self.assertEqual(default_record["by_acquisition_era"]["pre_cutoff"]["result"], "scored")
+            self.assertEqual(default_record["result"], "no score")
+            self.assertEqual(default_record["diagnostic_mixed"]["result"], "scored")
+
+            early_out = root / "early"
+            early_out.mkdir()
+            _write_passes(early_out / "passes.sqlite", _two_families(days=PRE_DAYS))
+            with patch("classify_passes.build") as build_mock:
+                early_record = run(
+                    db,
+                    wav_dir,
+                    early_out,
+                    reuse=True,
+                    acquisition_cutoff=parse_acquisition_cutoff("2026-09-01T00:00:00+00:00"),
+                )
+                build_mock.assert_not_called()
+            self.assertEqual(early_record["by_acquisition_era"]["post_cutoff"]["result"], "scored")
+            self.assertEqual(early_record["by_acquisition_era"]["pre_cutoff"]["result"], "no score")
+            self.assertNotEqual(
+                default_record["by_acquisition_era"]["post_cutoff"]["clean_take_ids"],
+                early_record["by_acquisition_era"]["post_cutoff"]["clean_take_ids"],
+            )
+            self.assertTrue(early_record["by_acquisition_era"]["post_cutoff"]["clean_take_ids"])
+
+            printed = io.StringIO()
+            print_argv = [
+                "classify_passes.py",
+                "--db",
+                str(db),
+                "--wav-dir",
+                str(wav_dir),
+                "--out",
+                str(out),
+                "--reuse",
+                "--acquisition-cutoff",
+                "2026-09-29T00:00:00Z",
+            ]
+            with patch("sys.argv", print_argv), patch("sys.stdout", printed):
+                main()
+            lines = printed.getvalue().splitlines()
+            self.assertEqual(lines[0], "no score")
+            self.assertIn("2026-09-29T00:00:00+00:00", lines)
+            self.assertIn("post_cutoff", lines)
 
 
 class ProgressTests(unittest.TestCase):

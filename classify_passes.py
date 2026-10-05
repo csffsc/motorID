@@ -9,10 +9,17 @@ Embeddings, ICAO-type heads, fine-tuning, and tail-number classes are human deci
 import argparse
 import json
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 from motorid_features.build import build
-from motorid_features.classify import evaluate_rows, write_run_log
+from motorid_features.classify import (
+    DEFAULT_ACQUISITION_CUTOFF,
+    evaluate_rows,
+    normalize_acquisition_cutoff,
+    parse_acquisition_cutoff,
+    write_run_log,
+)
 from motorid_features.progress import Progress
 
 
@@ -31,6 +38,7 @@ def run(
     out: Path,
     reuse: bool = False,
     fetch=None,
+    acquisition_cutoff: datetime | None = None,
 ) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     progress = Progress()
@@ -57,7 +65,12 @@ def run(
                 handle.write(json.dumps(prediction) + "\n")
         wrote_predictions = True
 
-    record = evaluate_rows(rows, prediction_writer=write_predictions)
+    cutoff = (
+        DEFAULT_ACQUISITION_CUTOFF
+        if acquisition_cutoff is None
+        else normalize_acquisition_cutoff(acquisition_cutoff)
+    )
+    record = evaluate_rows(rows, prediction_writer=write_predictions, acquisition_cutoff=cutoff)
     progress.update("scoring", 1, 1, str(record.get("result") or ""))
     progress.close()
     record["predictions_path"] = str(prediction_path) if wrote_predictions else None
@@ -82,13 +95,24 @@ def main() -> None:
         action="store_true",
         help="Score the existing out/passes.sqlite instead of rebuilding it",
     )
+    parser.add_argument(
+        "--acquisition-cutoff",
+        default=DEFAULT_ACQUISITION_CUTOFF.isoformat(timespec="seconds"),
+        help="UTC acquisition cutoff. Z or an explicit offset; the exact cutoff is post-cutoff.",
+    )
     args = parser.parse_args()
+    try:
+        cutoff = parse_acquisition_cutoff(args.acquisition_cutoff)
+    except ValueError as exc:
+        parser.error(str(exc))
     if not args.db.is_file():
         raise SystemExit(f"database not found: {args.db}")
-    record = run(args.db, args.wav_dir, args.out, reuse=args.reuse)
+    record = run(args.db, args.wav_dir, args.out, reuse=args.reuse, acquisition_cutoff=cutoff)
     print(record["result"])
     if record.get("reason"):
         print(record["reason"])
+    print(record.get("acquisition_cutoff_utc") or "")
+    print(record.get("headline_scope") or "")
     support = record.get("telemetry_support") or {}
     if support.get("text"):
         print(support["text"])
