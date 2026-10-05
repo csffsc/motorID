@@ -49,7 +49,34 @@ AUDIO_FEATURES = (
     "rolloff_hz",
     "mod_hz",
     "mod_prominence",
+    "low_band_crest",
+    "low_band_flatness",
+    "harmonic_hz",
+    "mod_hz_2",
+    "mod_peak_ratio",
+    "mod_share_15_40",
+    "mod_share_40_80",
+    "band_flux",
+    "spectral_flux",
+    "waveform_crest",
 )
+# Diagnostic only. Drops rolloff, full-band flatness, the upper band shares, and mod_hz.
+COMPACT_AUDIO_FEATURES = tuple(
+    name
+    for name in AUDIO_FEATURES
+    if name
+    not in {
+        "band_200_1000",
+        "band_1k_4k",
+        "band_4k_8k",
+        "flatness",
+        "rolloff_hz",
+        "mod_hz",
+    }
+)
+_GRID_PERCENTILES = (90.0, 95.0, 99.0)
+_GRID_CENTERS = (1, 2, 3, 4)
+_RUNNER_UP_RATIO = 1.1
 TELEMETRY_FEATURES = (
     "cpa_ground_km",
     "cpa_alt_ft",
@@ -97,6 +124,9 @@ _PREDICTION_KEYS = (
     "model",
     "split",
     "candidate",
+    "second_candidate",
+    "second_distance",
+    "margin",
     "cutoff",
     "radius_ratio",
     "evaluation_scope",
@@ -376,8 +406,10 @@ def _count_phrase(rows: list[dict]) -> str:
     return "; ".join(parts)
 
 
-def _vector(row: dict, model: ModelName) -> list[float] | None:
-    if model == "audio":
+def _vector(row: dict, model: ModelName, features: tuple[str, ...] | None = None) -> list[float] | None:
+    if features is not None:
+        names = features
+    elif model == "audio":
         names = AUDIO_FEATURES
     elif model == "telemetry":
         names = TELEMETRY_FEATURES
@@ -416,9 +448,14 @@ def _prediction(
     candidate: str | None = None,
     cutoff: float | None = None,
     radius_ratio: float | None = None,
+    second_candidate: str | None = None,
+    second_distance: float | None = None,
+    margin: float | None = None,
 ) -> dict:
     if radius_ratio is not None and not math.isfinite(radius_ratio):
         radius_ratio = None
+    if margin is not None and not math.isfinite(margin):
+        margin = None
     record = {
         "take_id": int(row["take_id"]),
         "rung": _RUNG,
@@ -427,6 +464,9 @@ def _prediction(
         "model": model,
         "split": split,
         "candidate": candidate,
+        "second_candidate": second_candidate,
+        "second_distance": None if second_distance is None else float(second_distance),
+        "margin": None if margin is None else float(margin),
         "cutoff": None if cutoff is None else float(cutoff),
         "radius_ratio": None if radius_ratio is None else float(radius_ratio),
     }
@@ -435,18 +475,72 @@ def _prediction(
     return record
 
 
-def predict_split(train: list[dict], test: list[dict], model: ModelName, split: str) -> list[dict]:
+def _kmeans(points: np.ndarray, k: int, rng: np.random.Generator) -> np.ndarray:
+    """Fixed-seed k-means. One cluster is the mean. Empty clusters move to the farthest point."""
+    count = int(points.shape[0])
+    clusters = min(k, count)
+    if clusters <= 1:
+        return points.mean(axis=0, keepdims=True)
+    centers = points[rng.choice(count, size=clusters, replace=False)].copy()
+    for _ in range(32):
+        distances = np.linalg.norm(points[:, None, :] - centers[None, :, :], axis=2)
+        labels = np.argmin(distances, axis=1)
+        updated = centers.copy()
+        for index in range(clusters):
+            members = points[labels == index]
+            if members.shape[0] == 0:
+                farthest = int(np.argmax(np.min(distances, axis=1)))
+                updated[index] = points[farthest]
+            else:
+                updated[index] = members.mean(axis=0)
+        if np.allclose(updated, centers):
+            return updated
+        centers = updated
+    return centers
+
+
+def _fit_family_centers(
+    z_train: np.ndarray,
+    labels: list[str],
+    order: list[str],
+    n_centers: int,
+) -> dict[str, np.ndarray]:
+    fitted: dict[str, np.ndarray] = {}
+    for label in order:
+        points = z_train[np.asarray([item == label for item in labels])]
+        if n_centers <= 1:
+            fitted[label] = points.mean(axis=0, keepdims=True)
+        else:
+            fitted[label] = _kmeans(points, n_centers, np.random.default_rng(0))
+    return fitted
+
+
+def _distances_to_centers(points: np.ndarray, centers: np.ndarray) -> np.ndarray:
+    deltas = points[:, None, :] - centers[None, :, :]
+    return np.linalg.norm(deltas, axis=2).min(axis=1)
+
+
+def predict_split(
+    train: list[dict],
+    test: list[dict],
+    model: ModelName,
+    split: str,
+    *,
+    percentile: float = REJECT_PERCENTILE,
+    n_centers: int = 1,
+    features: tuple[str, ...] | None = None,
+) -> list[dict]:
     """Nearest class center in training z-score space, or unknown past that class's cutoff.
 
-    Each family keeps the 95th percentile of its own training distances to its
-    center. A wide family does not lend its radius to a tighter one. The
-    nearest center is the only candidate: a farther class is not a fallback.
+    Each family keeps its own training-distance percentile. A wide family does
+    not lend its radius to a tighter one. The nearest center is the candidate,
+    including when the call is unknown. The next center is stored beside it.
     """
     train_vectors: list[list[float]] = []
     train_labels: list[str] = []
     for row in train:
         family = _resolved_family(row)
-        vector = _vector(row, model)
+        vector = _vector(row, model, features)
         if family is None or vector is None:
             continue
         train_vectors.append(vector)
@@ -458,20 +552,21 @@ def predict_split(train: list[dict], test: list[dict], model: ModelName, split: 
     mean, scale = training_scale(matrix)
     z_train = apply_scale(matrix, mean, scale)
     order = sorted(set(train_labels))
-    centers = {label: z_train[np.asarray([item == label for item in train_labels])].mean(axis=0) for label in order}
-    self_by_label: dict[str, list[float]] = defaultdict(list)
-    for vector, label in zip(z_train, train_labels):
-        self_by_label[label].append(float(np.linalg.norm(vector - centers[label])))
+    centers = _fit_family_centers(z_train, train_labels, order, n_centers)
     cutoffs = {
-        label: float(np.percentile(np.asarray(distances, dtype=np.float64), REJECT_PERCENTILE))
-        for label, distances in self_by_label.items()
+        label: float(
+            np.percentile(
+                _distances_to_centers(z_train[np.asarray([item == label for item in train_labels])], centers[label]),
+                percentile,
+            )
+        )
+        for label in order
     }
-    center_matrix = np.stack([centers[label] for label in order])
     predictions: list[dict] = []
     usable_rows: list[dict] = []
     usable_vectors: list[list[float]] = []
     for row in blinded:
-        vector = _vector(row, model)
+        vector = _vector(row, model, features)
         if vector is None or len(vector) != matrix.shape[1]:
             predictions.append(_prediction(row, model, split, None, None, "missing features"))
             continue
@@ -479,13 +574,22 @@ def predict_split(train: list[dict], test: list[dict], model: ModelName, split: 
         usable_vectors.append(vector)
     if usable_vectors:
         z_test = apply_scale(np.asarray(usable_vectors, dtype=np.float64), mean, scale)
-        distances = np.linalg.norm(z_test[:, None, :] - center_matrix[None, :, :], axis=2)
-        nearest = np.argmin(distances, axis=1)
-        for row, index, row_distances in zip(usable_rows, nearest, distances):
-            distance = float(row_distances[int(index)])
-            label = order[int(index)]
+        family_distances = np.column_stack([_distances_to_centers(z_test, centers[label]) for label in order])
+        for row, row_distances in zip(usable_rows, family_distances):
+            ranking = np.argsort(row_distances, kind="stable")
+            nearest = int(ranking[0])
+            distance = float(row_distances[nearest])
+            label = order[nearest]
             cutoff = float(cutoffs[label])
             predicted = "unknown" if distance > cutoff + _DISTANCE_EPSILON else label
+            second_candidate = None
+            second_distance = None
+            margin = None
+            if ranking.size > 1:
+                second = int(ranking[1])
+                second_candidate = order[second]
+                second_distance = float(row_distances[second])
+                margin = second_distance - distance
             predictions.append(
                 _prediction(
                     row,
@@ -496,6 +600,9 @@ def predict_split(train: list[dict], test: list[dict], model: ModelName, split: 
                     candidate=label,
                     cutoff=cutoff,
                     radius_ratio=_radius_ratio(distance, cutoff),
+                    second_candidate=second_candidate,
+                    second_distance=second_distance,
+                    margin=margin,
                 )
             )
     return predictions
@@ -523,7 +630,14 @@ def _eligible_hexes(rows: list[dict]) -> list[str]:
     return sorted(eligible)
 
 
-def leave_one_hex_out(rows: list[dict], model: ModelName) -> dict:
+def leave_one_hex_out(
+    rows: list[dict],
+    model: ModelName,
+    *,
+    percentile: float = REJECT_PERCENTILE,
+    n_centers: int = 1,
+    features: tuple[str, ...] | None = None,
+) -> dict:
     grouped = _group_hex(rows)
     eligible = _eligible_hexes(rows)
     if not eligible:
@@ -537,7 +651,17 @@ def leave_one_hex_out(rows: list[dict], model: ModelName) -> dict:
         train = [row for other, group in grouped.items() if other != identity for row in group]
         if not train:
             continue
-        predictions.extend(predict_split(train, grouped[identity], model, "leave-one-hex-out"))
+        predictions.extend(
+            predict_split(
+                train,
+                grouped[identity],
+                model,
+                "leave-one-hex-out",
+                percentile=percentile,
+                n_centers=n_centers,
+                features=features,
+            )
+        )
     if not predictions:
         return {"status": "not run", "reason": "no fold had a training side", "predictions": []}
     return {"status": "run", "predictions": predictions}
@@ -1084,6 +1208,9 @@ def _evaluate_scope(
     )
     if evaluation_scope == "post_cutoff":
         report["radius_diagnostics"] = _radius_diagnostics(predictions, truth)
+        if planned:
+            report["debug"] = _prediction_debug(rows, planned[0], primary["open_set"])
+            report["diagnostic_grid"] = _diagnostic_grid(planned[0]["supported"])
     return report, predictions
 
 
@@ -1342,6 +1469,383 @@ def _history_result(record: dict) -> str:
     return result
 
 
+def _confusion(predictions: list[dict], truth: dict[int, str | None]) -> dict[str, dict[str, int]]:
+    matrix: dict[str, Counter[str]] = defaultdict(Counter)
+    for prediction in predictions:
+        if prediction.get("status") == "missing features" or prediction.get("predicted") is None:
+            continue
+        label = truth.get(int(prediction["take_id"]))
+        candidate = prediction.get("candidate")
+        if not label or not candidate:
+            continue
+        matrix[str(label)][str(candidate)] += 1
+    return {label: dict(sorted(counts.items())) for label, counts in sorted(matrix.items())}
+
+
+def _call_counts(predictions: list[dict], truth: dict[int, str | None]) -> dict:
+    metrics = score_closed(predictions, truth)
+    return {
+        "right": metrics["right"],
+        "wrong": metrics["wrong"],
+        "unknown": metrics["unknown"],
+        "confusion": _confusion(predictions, truth),
+    }
+
+
+def _open_set_accepted_as(open_set: object) -> dict:
+    if not isinstance(open_set, dict):
+        return {"unsupported": {}, "leave_one_class": []}
+    unsupported = open_set.get("unsupported")
+    unsupported_counts: dict = {}
+    if isinstance(unsupported, dict):
+        unsupported_counts = dict(unsupported.get("accepted_as") or {})
+    holdouts = []
+    for item in open_set.get("leave_one_class") or []:
+        if not isinstance(item, dict):
+            continue
+        holdouts.append(
+            {
+                "held_out": item.get("held_out"),
+                "accepted_as": dict(item.get("accepted_as") or {}),
+            }
+        )
+    return {"unsupported": unsupported_counts, "leave_one_class": holdouts}
+
+
+def _median_number(values: list[float]) -> float | None:
+    if not values:
+        return None
+    return float(np.median(np.asarray(values, dtype=np.float64)))
+
+
+def _margin_summary(predictions: list[dict], truth: dict[int, str | None]) -> dict:
+    margins: list[float] = []
+    ratios: list[float] = []
+    near = 0
+    accepted_wrong = 0
+    for prediction in predictions:
+        if prediction.get("status") == "missing features" or prediction.get("predicted") is None:
+            continue
+        label = truth.get(int(prediction["take_id"]))
+        predicted = prediction.get("predicted")
+        if not label or predicted in (None, "unknown") or predicted == label:
+            continue
+        accepted_wrong += 1
+        distance = prediction.get("distance")
+        second = prediction.get("second_distance")
+        margin = _as_float(prediction.get("margin"))
+        ratio = _as_float(prediction.get("radius_ratio"))
+        if margin is not None:
+            margins.append(margin)
+        if ratio is not None:
+            ratios.append(ratio)
+        if (
+            isinstance(distance, (int, float))
+            and isinstance(second, (int, float))
+            and float(second) <= float(distance) * _RUNNER_UP_RATIO + _DISTANCE_EPSILON
+        ):
+            near += 1
+    return {
+        "accepted_wrong": accepted_wrong,
+        "within_10_percent": near,
+        "median_margin": _median_number(margins),
+        "median_radius_ratio": _median_number(ratios),
+    }
+
+
+def _audio_points(rows: list[dict]) -> list[tuple[dict, list[float]]]:
+    points: list[tuple[dict, list[float]]] = []
+    for row in rows:
+        if _resolved_family(row) is None or not _hex(row):
+            continue
+        vector = _vector(row, "audio")
+        if vector is not None:
+            points.append((row, vector))
+    return points
+
+
+def _center_shift(rows: list[dict]) -> dict:
+    """How far each family's diagnostic center moves when one hex is removed.
+
+    The center is fit on every post-cutoff row in the scope. It is not the
+    fold-local center used for the score.
+    """
+    points = _audio_points(rows)
+    records: list[dict] = []
+    if points:
+        matrix = np.asarray([vector for _, vector in points], dtype=np.float64)
+        mean, scale = training_scale(matrix)
+        scaled = apply_scale(matrix, mean, scale)
+        families = [str(_resolved_family(row)) for row, _ in points]
+        identities = [_hex(row) for row, _ in points]
+        for family in sorted(set(families)):
+            chosen = np.asarray([item == family for item in families])
+            family_scaled = scaled[chosen]
+            family_hexes = [identities[index] for index, keep in enumerate(chosen) if keep]
+            center = family_scaled.mean(axis=0)
+            for identity in sorted(set(family_hexes)):
+                remain = np.asarray([item != identity for item in family_hexes])
+                if not np.any(remain):
+                    continue
+                moved = family_scaled[remain].mean(axis=0)
+                records.append(
+                    {
+                        "hex": identity,
+                        "family": family,
+                        "shift": float(np.linalg.norm(center - moved)),
+                        "passes": int(np.count_nonzero(~remain)),
+                    }
+                )
+    records.sort(key=lambda item: (-float(item["shift"]), str(item["hex"]), str(item["family"])))
+    return {
+        "label": "diagnostic",
+        "note": "not the fold-local center used for the score",
+        "hexes": records,
+    }
+
+
+def _feature_columns(group: list[dict], reducer: Callable[[np.ndarray], float]) -> dict[str, float]:
+    columns: dict[str, float] = {}
+    for name in AUDIO_FEATURES:
+        values: list[float] = []
+        for row in group:
+            number = _as_float(row.get(name))
+            if number is not None:
+                values.append(number)
+        if values:
+            columns[name] = float(reducer(np.asarray(values, dtype=np.float64)))
+    return columns
+
+
+def _feature_contrast(
+    scope_rows: list[dict],
+    predictions: list[dict],
+    truth: dict[int, str | None],
+) -> dict:
+    by_id = {int(row["take_id"]): row for row in scope_rows}
+    misses: dict[str, list[dict]] = defaultdict(list)
+    for prediction in predictions:
+        if prediction.get("status") == "missing features" or prediction.get("predicted") is None:
+            continue
+        label = truth.get(int(prediction["take_id"]))
+        if not label or prediction.get("predicted") == label:
+            continue
+        row = by_id.get(int(prediction["take_id"]))
+        if row is not None:
+            misses[str(label)].append(row)
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for row, _vector_value in _audio_points(scope_rows):
+        family = _resolved_family(row)
+        if family:
+            grouped[family].append(row)
+    return {
+        "miss_medians": {
+            family: _feature_columns(group, np.median) for family, group in sorted(misses.items())
+        },
+        "diagnostic_raw_centers": {
+            family: _feature_columns(group, np.mean) for family, group in sorted(grouped.items())
+        },
+    }
+
+
+def _prediction_debug(scope_rows: list[dict], plan: dict, open_set: object) -> dict:
+    supported = plan["supported"]
+    truth = _truth_map(supported)
+    audio = plan["loho"].get("audio", {}).get("predictions") or []
+    telemetry = plan["loho"].get("telemetry", {}).get("predictions") or []
+    return _scrub_nonfinite(
+        {
+            "calls": {
+                "leave_one_hex_out": {
+                    "audio": _call_counts(audio, truth),
+                    "telemetry": _call_counts(telemetry, truth),
+                },
+                "open_set_accepted_as": _open_set_accepted_as(open_set),
+            },
+            "margins": _margin_summary(audio, truth),
+            "center_shift": _center_shift(scope_rows),
+            "feature_contrast": _feature_contrast(scope_rows, audio, _truth_map(scope_rows)),
+        }
+    )
+
+
+def _grid_counts(predictions: list[dict], truth: dict[int, str | None]) -> dict:
+    metrics = score_closed(predictions, truth)
+    piston = score_closed_by_class(predictions, truth).get("piston")
+    if piston is None:
+        piston_counts: dict[str, object] = {
+            "right": 0,
+            "wrong": 0,
+            "unknown": 0,
+            "accepted_accuracy": None,
+            "all_recording_accuracy": None,
+        }
+    else:
+        piston_counts = {
+            "right": piston["right"],
+            "wrong": piston["wrong"],
+            "unknown": piston["unknown"],
+            "accepted_accuracy": piston["accepted_accuracy"],
+            "all_recording_accuracy": piston["all_recording_accuracy"],
+        }
+    return {
+        "right": metrics["right"],
+        "wrong": metrics["wrong"],
+        "unknown": metrics["unknown"],
+        "accepted_accuracy": metrics["accepted_accuracy"],
+        "all_recording_accuracy": metrics["all_recording_accuracy"],
+        "piston": piston_counts,
+    }
+
+
+def _diagnostic_grid(rows: list[dict]) -> dict:
+    truth = _truth_map(rows)
+    percentiles = {
+        str(int(percentile)): _grid_counts(
+            leave_one_hex_out(rows, "audio", percentile=percentile).get("predictions") or [],
+            truth,
+        )
+        for percentile in _GRID_PERCENTILES
+    }
+    centers = {
+        str(count): _grid_counts(
+            leave_one_hex_out(rows, "audio", n_centers=count).get("predictions") or [],
+            truth,
+        )
+        for count in _GRID_CENTERS
+    }
+    compact = _grid_counts(
+        leave_one_hex_out(rows, "audio", features=COMPACT_AUDIO_FEATURES).get("predictions") or [],
+        truth,
+    )
+    compact["label"] = "diagnostic"
+    compact["features"] = list(COMPACT_AUDIO_FEATURES)
+    return _scrub_nonfinite(
+        {
+            "label": "diagnostic",
+            "percentiles": percentiles,
+            "centers": centers,
+            "compact_vector": compact,
+        }
+    )
+
+
+def _grid_line(label: str, counts: dict) -> str:
+    piston = counts.get("piston") or {}
+    return (
+        f"{label}: right {int(counts.get('right') or 0)} "
+        f"wrong {int(counts.get('wrong') or 0)} "
+        f"unknown {int(counts.get('unknown') or 0)} "
+        f"accepted accuracy {_format_rate(counts.get('accepted_accuracy'))} "
+        f"all-recording accuracy {_format_rate(counts.get('all_recording_accuracy'))} "
+        f"piston right {int(piston.get('right') or 0)} "
+        f"wrong {int(piston.get('wrong') or 0)} "
+        f"unknown {int(piston.get('unknown') or 0)}"
+    )
+
+
+def _append_prediction_debug(lines: list[str], scope: dict) -> None:
+    debug = scope.get("debug")
+    if not isinstance(debug, dict):
+        return
+    lines.append("#### Post-cutoff debug")
+    lines.append("")
+    calls = debug.get("calls") if isinstance(debug.get("calls"), dict) else {}
+    loho = calls.get("leave_one_hex_out") if isinstance(calls.get("leave_one_hex_out"), dict) else {}
+    lines.append("Calls, leave-one-hex-out truth to candidate:")
+    for model in ("audio", "telemetry"):
+        block = loho.get(model) if isinstance(loho.get(model), dict) else {}
+        lines.append(
+            f"- {model}: right {int(block.get('right') or 0)} "
+            f"wrong {int(block.get('wrong') or 0)} "
+            f"unknown {int(block.get('unknown') or 0)}"
+        )
+        confusion = block.get("confusion") if isinstance(block.get("confusion"), dict) else {}
+        for truth_name, targets in confusion.items():
+            if not isinstance(targets, dict):
+                continue
+            listed = ", ".join(f"{candidate} {count}" for candidate, count in targets.items())
+            lines.append(f"- {model} {truth_name} -> {listed}")
+    accepted = calls.get("open_set_accepted_as") if isinstance(calls.get("open_set_accepted_as"), dict) else {}
+    lines.append("Open-set accepted_as:")
+    unsupported = accepted.get("unsupported") if isinstance(accepted.get("unsupported"), dict) else {}
+    if unsupported:
+        listed = ", ".join(f"{name} {count}" for name, count in unsupported.items())
+        lines.append(f"- unsupported: {listed}")
+    else:
+        lines.append("- unsupported: none")
+    for item in accepted.get("leave_one_class") or []:
+        if not isinstance(item, dict):
+            continue
+        counts = item.get("accepted_as") if isinstance(item.get("accepted_as"), dict) else {}
+        listed = ", ".join(f"{name} {count}" for name, count in counts.items()) if counts else "none"
+        lines.append(f"- hold out {item.get('held_out')}: {listed}")
+    lines.append("")
+    margins = debug.get("margins") if isinstance(debug.get("margins"), dict) else {}
+    lines.append(
+        "Margins, accepted wrong audio calls: "
+        f"{int(margins.get('within_10_percent') or 0)} of {int(margins.get('accepted_wrong') or 0)} "
+        "have a second center within 10% of the nearest distance, "
+        f"median margin {_format_rate(margins.get('median_margin'))}, "
+        f"median radius ratio {_format_rate(margins.get('median_radius_ratio'))}."
+    )
+    lines.append("")
+    shift = debug.get("center_shift") if isinstance(debug.get("center_shift"), dict) else {}
+    lines.append("Center shift, diagnostic, not the fold-local center:")
+    hexes = shift.get("hexes") if isinstance(shift.get("hexes"), list) else []
+    if not hexes:
+        lines.append("- none")
+    for item in hexes[:5]:
+        if not isinstance(item, dict):
+            continue
+        lines.append(
+            f"- {item.get('hex')} {item.get('family')} shift {float(item.get('shift') or 0):.3f} "
+            f"passes {item.get('passes')}"
+        )
+    lines.append("")
+    contrast = debug.get("feature_contrast") if isinstance(debug.get("feature_contrast"), dict) else {}
+    medians = contrast.get("miss_medians") if isinstance(contrast.get("miss_medians"), dict) else {}
+    centers = contrast.get("diagnostic_raw_centers") if isinstance(contrast.get("diagnostic_raw_centers"), dict) else {}
+    lines.append("Feature contrast, hex-out audio miss medians beside diagnostic raw centers:")
+    miss_families = [str(family) for family in medians]
+    center_families = [str(family) for family in centers]
+    header = [f"{family} miss median" for family in miss_families]
+    header.extend(f"{family} center" for family in center_families)
+    lines.append("| feature | " + " | ".join(header) + " |")
+    lines.append("| --- | " + " | ".join("---" for _ in header) + " |")
+    for name in AUDIO_FEATURES:
+        cells: list[str] = []
+        for family in miss_families:
+            column = medians.get(family)
+            value = column.get(name) if isinstance(column, dict) else None
+            cells.append("" if value is None else f"{float(value):.3f}")
+        for family in center_families:
+            column = centers.get(family)
+            value = column.get(name) if isinstance(column, dict) else None
+            cells.append("" if value is None else f"{float(value):.3f}")
+        lines.append("| " + name + " | " + " | ".join(cells) + " |")
+    lines.append("")
+    grid = scope.get("diagnostic_grid")
+    if not isinstance(grid, dict):
+        return
+    lines.append("Diagnostic grid, not a headline:")
+    lines.append("")
+    percentile_rows = grid.get("percentiles") if isinstance(grid.get("percentiles"), dict) else {}
+    for percentile in ("90", "95", "99"):
+        counts = percentile_rows.get(percentile)
+        if isinstance(counts, dict):
+            lines.append(_grid_line(f"percentile {percentile}", counts))
+    center_rows = grid.get("centers") if isinstance(grid.get("centers"), dict) else {}
+    for count in ("1", "2", "3", "4"):
+        counts = center_rows.get(count)
+        if isinstance(counts, dict):
+            lines.append(_grid_line(f"centers {count}", counts))
+    compact = grid.get("compact_vector")
+    if isinstance(compact, dict):
+        lines.append(_grid_line("compact vector", compact))
+    lines.append("")
+
+
 def _append_scope_section(lines: list[str], heading: str, scope: object) -> None:
     lines.append(heading)
     lines.append("")
@@ -1400,6 +1904,7 @@ def _append_scope_section(lines: list[str], heading: str, scope: object) -> None
             for name, metrics in bands.items():
                 lines.append(f"- {name}: {format_scores(metrics)}")
             lines.append("")
+        _append_prediction_debug(lines, scope)
 
 
 def render_run_markdown(records: list[dict]) -> str:

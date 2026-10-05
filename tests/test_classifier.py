@@ -38,8 +38,15 @@ from motorid_features.classify import (
     write_run_log,
 )
 
-JET_AUDIO = (0.1, 0.2, 0.5, 0.2, 1500.0, 0.05, 4000.0, 30.0, 2.0)
-PISTON_AUDIO = (0.4, 0.4, 0.15, 0.05, 800.0, 0.02, 1800.0, 70.0, 25.0)
+def _pad_audio(base: tuple[float, ...]) -> tuple[float, ...]:
+    extra = len(AUDIO_FEATURES) - len(base)
+    if extra < 0:
+        raise AssertionError("audio fixture is longer than the audio vector")
+    return base + (0.0,) * extra
+
+
+JET_AUDIO = _pad_audio((0.1, 0.2, 0.5, 0.2, 1500.0, 0.05, 4000.0, 30.0, 2.0))
+PISTON_AUDIO = _pad_audio((0.4, 0.4, 0.15, 0.05, 800.0, 0.02, 1800.0, 70.0, 25.0))
 JET_TRACK = (3.1, 9000.0, 280.0)
 PISTON_TRACK = (2.1, 2500.0, 70.0)
 PRE_DAYS = (date(2026, 9, 23), date(2026, 9, 24))
@@ -938,6 +945,161 @@ class AcquisitionEraTests(unittest.TestCase):
             self.assertEqual(lines[0], "no score")
             self.assertIn("2026-09-29T00:00:00+00:00", lines)
             self.assertIn("post_cutoff", lines)
+
+
+def _named_audio(**values: float) -> tuple[float, ...]:
+    audio = {name: 0.0 for name in AUDIO_FEATURES}
+    audio.update(values)
+    return tuple(audio[name] for name in AUDIO_FEATURES)
+
+
+def _assert_matches_headline(test: unittest.TestCase, row: dict, headline: dict) -> None:
+    for field in ("right", "wrong", "unknown", "accepted_accuracy", "all_recording_accuracy"):
+        test.assertEqual(row[field], headline[field])
+    piston = headline["by_class"]["piston"]
+    for field in ("right", "wrong", "unknown", "accepted_accuracy", "all_recording_accuracy"):
+        test.assertEqual(row["piston"][field], piston[field])
+
+
+class DebugOutputTests(unittest.TestCase):
+    def test_near_runner_up_stays_blind(self) -> None:
+        rows = _family_rows("jet", ("J1",), POST_DAYS, _named_audio(band_20_200=-0.5), JET_TRACK, 1)
+        rows.extend(_family_rows("jet", ("J2",), POST_DAYS, _named_audio(band_20_200=0.0), JET_TRACK, 10))
+        rows.extend(_family_rows("jet", ("J3",), POST_DAYS, _named_audio(band_20_200=0.5), JET_TRACK, 20))
+        rows.extend(_family_rows("piston", ("P1", "P2"), POST_DAYS, _named_audio(band_20_200=1.0), PISTON_TRACK, 30))
+        rows.extend(_family_rows("piston", ("P3",), POST_DAYS, _named_audio(band_20_200=0.48), PISTON_TRACK, 40))
+        result, saved = _collect(rows)
+        self.assertTrue(prediction_log_is_blind(saved))
+        post_audio = [
+            item
+            for item in saved
+            if item["evaluation_scope"] == "post_cutoff" and item["model"] == "audio" and item["split"] == "leave-one-hex-out"
+        ]
+        probe = [item for item in post_audio if item["take_id"] in (40, 41)]
+        self.assertEqual(len(probe), 2)
+        for prediction in probe:
+            self.assertEqual(prediction["predicted"], "jet")
+            self.assertEqual(prediction["candidate"], "jet")
+            self.assertEqual(prediction["second_candidate"], "piston")
+            self.assertAlmostEqual(prediction["margin"], prediction["second_distance"] - prediction["distance"])
+            self.assertLessEqual(prediction["second_distance"], prediction["distance"] * 1.1 + 1e-8)
+            for field in ("engine_family", "icao24", "hex", "reg", "registration", "callsign"):
+                self.assertNotIn(field, prediction)
+        post = _post_scope(result)
+        margins = post["debug"]["margins"]
+        self.assertGreaterEqual(margins["within_10_percent"], 2)
+        self.assertGreaterEqual(margins["accepted_wrong"], margins["within_10_percent"])
+        self.assertIsNotNone(margins["median_margin"])
+        audio_calls = post["debug"]["calls"]["leave_one_hex_out"]["audio"]
+        self.assertGreaterEqual(audio_calls["confusion"]["piston"]["jet"], 2)
+        self.assertGreater(audio_calls["wrong"], 0)
+        accepted = post["debug"]["calls"]["open_set_accepted_as"]["leave_one_class"]
+        self.assertTrue(any(item["accepted_as"] for item in accepted))
+        text = render_run_markdown([result])
+        current = text[text.index("### Current post-cutoff") : text.index("### Historical pre-cutoff")]
+        self.assertIn("#### Post-cutoff debug", current)
+        self.assertIn("accepted_as", current)
+        self.assertIn("within 10%", current)
+
+    def test_outlier_hex_dominates_center_shift_and_miss_medians(self) -> None:
+        rows = _family_rows("jet", ("J1", "J2", "J3"), POST_DAYS, _named_audio(band_20_200=5000.0), JET_TRACK, 1)
+        rows.extend(_family_rows("piston", ("P1", "P2", "P3"), POST_DAYS, _named_audio(band_20_200=0.0), PISTON_TRACK, 20))
+        rows.extend(_family_rows("piston", ("OX",), POST_DAYS, _named_audio(band_20_200=1000.0), PISTON_TRACK, 40))
+        result = evaluate_rows(rows)
+        post = _post_scope(result)
+        shift = post["debug"]["center_shift"]
+        self.assertEqual(shift["label"], "diagnostic")
+        self.assertIn("fold-local", shift["note"])
+        self.assertEqual(shift["hexes"][0]["hex"], "OX")
+        self.assertEqual(shift["hexes"][0]["passes"], 2)
+        self.assertGreater(shift["hexes"][0]["shift"], shift["hexes"][1]["shift"])
+        contrast = post["debug"]["feature_contrast"]
+        self.assertEqual(contrast["miss_medians"]["piston"]["band_20_200"], 1000.0)
+        self.assertEqual(contrast["diagnostic_raw_centers"]["piston"]["band_20_200"], 250.0)
+        self.assertIn("harmonic_hz", contrast["miss_medians"]["piston"])
+        self.assertIn("band_flux", contrast["diagnostic_raw_centers"]["jet"])
+        self.assertIn("low_band_crest", contrast["diagnostic_raw_centers"]["piston"])
+        text = render_run_markdown([result])
+        current = text[text.index("### Current post-cutoff") : text.index("### Historical pre-cutoff")]
+        self.assertIn("OX", current)
+        self.assertIn("harmonic_hz", current)
+
+    def test_percentile_row_adds_unknowns_without_moving_the_headline(self) -> None:
+        rows = _family_rows("jet", ("J1", "J2", "J3"), POST_DAYS, _named_audio(band_20_200=1000.0), JET_TRACK, 1)
+        rows.extend(_family_rows("piston", ("P1",), POST_DAYS, _named_audio(band_20_200=45.0), PISTON_TRACK, 20))
+        rows.extend(_family_rows("piston", ("P2", "P3"), POST_DAYS, _named_audio(band_20_200=0.0), PISTON_TRACK, 30))
+        outlier = _family_rows("piston", ("P4",), POST_DAYS, _named_audio(band_20_200=0.0), PISTON_TRACK, 40)
+        outlier[1]["band_20_200"] = 60.0
+        rows.extend(outlier)
+        result = evaluate_rows(rows)
+        post = _post_scope(result)
+        headline = post["splits"]["leave_one_hex_out"]["audio"]
+        grid = post["diagnostic_grid"]
+        self.assertEqual(grid["label"], "diagnostic")
+        self.assertNotIn("best", grid)
+        self.assertNotIn("selected", grid)
+        _assert_matches_headline(self, grid["percentiles"]["95"], headline)
+        _assert_matches_headline(self, grid["centers"]["1"], headline)
+        self.assertGreater(grid["percentiles"]["90"]["unknown"], grid["percentiles"]["95"]["unknown"])
+        text = render_run_markdown([result])
+        current = text[text.index("### Current post-cutoff") : text.index("### Historical pre-cutoff")]
+        self.assertIn("Diagnostic grid, not a headline", current)
+        self.assertIn("percentile 95", current)
+        self.assertLess(current.index("percentile 90"), current.index("percentile 95"))
+
+    def test_two_centers_recover_a_family_the_mean_misses(self) -> None:
+        rows = _family_rows("jet", ("J1", "J2", "J3"), POST_DAYS, _named_audio(band_20_200=50.0), JET_TRACK, 1)
+        rows.extend(_family_rows("piston", ("P1", "P2"), POST_DAYS, _named_audio(band_20_200=0.0), PISTON_TRACK, 20))
+        rows.extend(_family_rows("piston", ("P3", "P4"), POST_DAYS, _named_audio(band_20_200=100.0), PISTON_TRACK, 40))
+        result = evaluate_rows(rows)
+        post = _post_scope(result)
+        headline = post["splits"]["leave_one_hex_out"]["audio"]
+        grid = post["diagnostic_grid"]
+        _assert_matches_headline(self, grid["centers"]["1"], headline)
+        self.assertGreater(grid["centers"]["2"]["piston"]["right"], grid["centers"]["1"]["piston"]["right"])
+        self.assertEqual(headline["accepted_accuracy"], grid["centers"]["1"]["accepted_accuracy"])
+        self.assertNotEqual(headline["right"], grid["centers"]["2"]["right"])
+
+    def test_compact_vector_does_not_replace_the_headline(self) -> None:
+        jet = _named_audio(
+            band_20_200=0.2,
+            band_200_1000=0.2,
+            band_1k_4k=0.5,
+            band_4k_8k=0.2,
+            centroid_hz=1000.0,
+            flatness=0.05,
+            rolloff_hz=4000.0,
+            mod_hz=30.0,
+            mod_prominence=5.0,
+        )
+        piston = _named_audio(
+            band_20_200=0.2,
+            band_200_1000=0.55,
+            band_1k_4k=0.1,
+            band_4k_8k=0.05,
+            centroid_hz=1000.0,
+            flatness=0.3,
+            rolloff_hz=1500.0,
+            mod_hz=90.0,
+            mod_prominence=5.0,
+        )
+        rows = _family_rows("jet", ("J1", "J2", "J3"), POST_DAYS, jet, JET_TRACK, 1)
+        rows.extend(_family_rows("piston", ("P1", "P2", "P3"), POST_DAYS, piston, PISTON_TRACK, 20))
+        result, saved = _collect(rows)
+        self.assertTrue(prediction_log_is_blind(saved))
+        post = _post_scope(result)
+        headline = post["splits"]["leave_one_hex_out"]["audio"]
+        self.assertEqual(headline["accepted_accuracy"], 1.0)
+        compact = post["diagnostic_grid"]["compact_vector"]
+        self.assertEqual(compact["label"], "diagnostic")
+        self.assertNotIn("rolloff_hz", compact["features"])
+        self.assertNotIn("flatness", compact["features"])
+        self.assertNotIn("mod_hz", compact["features"])
+        self.assertNotIn("band_200_1000", compact["features"])
+        for name in ("centroid_hz", "band_20_200", "mod_prominence", "harmonic_hz", "band_flux", "waveform_crest"):
+            self.assertIn(name, compact["features"])
+        self.assertLess(compact["accepted_accuracy"], headline["accepted_accuracy"])
+        self.assertEqual(result["splits"]["leave_one_hex_out"]["audio"]["accepted_accuracy"], 1.0)
 
 
 class ProgressTests(unittest.TestCase):

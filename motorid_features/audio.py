@@ -11,10 +11,17 @@ from motorid_features.constants import (
     FRAME_S,
     HOP_S,
     LOUD_DB,
-    MIN_RANGE_CORR_FRAMES,
-    MOD_HZ_MAX,
-    MOD_HZ_MIN,
+MIN_RANGE_CORR_FRAMES,
+MOD_HZ_MAX,
+MOD_HZ_MIN,
 )
+
+_LOW_BAND_HZ = (20.0, 500.0)
+_HARMONIC_HZ = (40.0, 400.0)
+# A harmonic series leaves one cepstral peak far above the other peaks in the
+# quefrency band. Noise peaks sit together just above the cepstral median.
+_HARMONIC_PEAK_RATIO = 8.0
+_MOD_PEAK_GAP_HZ = 3.0
 from motorid_features.telemetry import empty_audio
 
 _FULL_SCALE = {
@@ -99,17 +106,96 @@ def _spectrum_stats(mean_power: np.ndarray, freqs: np.ndarray) -> tuple[float | 
     return centroid, flatness, float(freq[rolloff_index])
 
 
-def _modulation(samples: np.ndarray, sample_rate: int, start_s: float, end_s: float) -> tuple[float | None, float | None]:
+def _low_band_tone(mean_power: np.ndarray, freqs: np.ndarray) -> tuple[float, float]:
+    low, high = _LOW_BAND_HZ
+    mask = (freqs >= low) & (freqs <= high)
+    if not np.any(mask):
+        return 0.0, 0.0
+    power = np.maximum(mean_power[mask], 0.0)
+    mean = float(np.mean(power))
+    if mean <= 0.0:
+        return 0.0, 0.0
+    crest = float(np.max(power) / mean)
+    floor = np.maximum(power, 1e-20)
+    flatness = float(np.exp(np.mean(np.log(floor))) / mean)
+    return crest, flatness
+
+
+def _harmonic_hz(mean_power: np.ndarray, sample_rate: int) -> float:
+    """Fundamental of the strongest real-cepstrum peak from 40 to 400 Hz.
+
+    No peak above the cepstral median stores 0, so a jet with no tone stays scoreable.
+    """
+    magnitude = np.sqrt(np.maximum(mean_power, 0.0))
+    if magnitude.size < 4 or float(np.max(magnitude)) <= 0.0:
+        return 0.0
+    cepstrum = np.fft.irfft(np.log(magnitude + 1e-20))
+    low, high = _HARMONIC_HZ
+    lag_min = int(np.ceil(sample_rate / high))
+    lag_max = min(int(np.floor(sample_rate / low)), cepstrum.size - 2)
+    if lag_min < 1 or lag_max <= lag_min + 1:
+        return 0.0
+    median = float(np.median(cepstrum[lag_min : lag_max + 1]))
+    peaks: list[tuple[float, int]] = []
+    for lag in range(lag_min + 1, lag_max):
+        value = float(cepstrum[lag])
+        if value > float(cepstrum[lag - 1]) and value >= float(cepstrum[lag + 1]) and value > median:
+            peaks.append((value, lag))
+    if not peaks:
+        return 0.0
+    peaks.sort(key=lambda item: item[0], reverse=True)
+    strongest, lag = peaks[0]
+    if len(peaks) > 1:
+        others = np.asarray([value for value, _ in peaks[1:]], dtype=np.float64)
+        typical = float(np.median(others))
+        if typical > 0.0 and strongest < typical * _HARMONIC_PEAK_RATIO:
+            return 0.0
+    return float(sample_rate / lag)
+
+
+def _second_peak(power: np.ndarray, freqs: np.ndarray, first_hz: float) -> tuple[float, float]:
+    """Strongest interior local peak at least 3 Hz from the first. Absent peaks return 0."""
+    best_power = None
+    best_hz = 0.0
+    if power.size < 3:
+        return 0.0, 0.0
+    for index in range(1, power.size - 1):
+        hz = float(freqs[index])
+        if abs(hz - first_hz) < _MOD_PEAK_GAP_HZ:
+            continue
+        value = float(power[index])
+        if value <= float(power[index - 1]) or value < float(power[index + 1]):
+            continue
+        if best_power is None or value > best_power:
+            best_power = value
+            best_hz = hz
+    return best_hz, 0.0 if best_power is None else best_power
+
+
+def _envelope_features(
+    samples: np.ndarray,
+    sample_rate: int,
+    start_s: float,
+    end_s: float,
+) -> dict[str, float | None]:
+    missing = {
+        "mod_hz": None,
+        "mod_prominence": None,
+        "mod_hz_2": 0.0,
+        "mod_peak_ratio": 0.0,
+        "mod_share_15_40": 0.0,
+        "mod_share_40_80": 0.0,
+    }
     i0 = max(0, int(start_s * sample_rate))
     i1 = min(samples.size, int(end_s * sample_rate))
     segment = samples[i0:i1]
     if segment.size < sample_rate:
-        return None, None
+        return missing
     decimation = max(1, sample_rate // ENVELOPE_FS)
     kernel = np.ones(decimation, dtype=np.float64) / decimation
     envelope = np.convolve(np.abs(segment), kernel, mode="valid")[::decimation]
     if envelope.size < 32:
-        return None, None
+        return missing
     envelope = envelope - float(np.mean(envelope))
     window = np.hanning(envelope.size)
     spectrum = np.fft.rfft(envelope * window)
@@ -117,13 +203,64 @@ def _modulation(samples: np.ndarray, sample_rate: int, start_s: float, end_s: fl
     freqs = np.fft.rfftfreq(envelope.size, d=decimation / sample_rate)
     band = (freqs >= MOD_HZ_MIN) & (freqs <= MOD_HZ_MAX)
     if not np.any(band):
-        return None, None
+        return missing
     band_power = power[band]
     band_freq = freqs[band]
     peak_index = int(np.argmax(band_power))
+    peak_power = float(band_power[peak_index])
+    peak_hz = float(band_freq[peak_index])
     median = float(np.median(band_power))
-    prominence = None if median <= 0.0 else float(band_power[peak_index] / median)
-    return float(band_freq[peak_index]), prominence
+    prominence = None if median <= 0.0 else float(peak_power / median)
+    second_hz, second_power = _second_peak(band_power, band_freq, peak_hz)
+    total = float(np.sum(band_power))
+    share_15_40 = 0.0
+    share_40_80 = 0.0
+    if total > 0.0:
+        share_15_40 = float(np.sum(band_power[(band_freq >= 15.0) & (band_freq < 40.0)]) / total)
+        share_40_80 = float(np.sum(band_power[(band_freq >= 40.0) & (band_freq < 80.0)]) / total)
+    return {
+        "mod_hz": peak_hz,
+        "mod_prominence": prominence,
+        "mod_hz_2": 0.0 if second_power <= 0.0 else second_hz,
+        "mod_peak_ratio": 0.0 if peak_power <= 0.0 or second_power <= 0.0 else float(second_power / peak_power),
+        "mod_share_15_40": share_15_40,
+        "mod_share_40_80": share_40_80,
+    }
+
+
+def _band_flux(loud_bands: np.ndarray) -> float:
+    if loud_bands.shape[0] < 2:
+        return 0.0
+    totals = loud_bands.sum(axis=1, keepdims=True)
+    shares = np.zeros_like(loud_bands)
+    positive = totals[:, 0] > 0.0
+    shares[positive] = loud_bands[positive] / totals[positive]
+    deltas = np.abs(np.diff(shares, axis=0)).sum(axis=1)
+    return float(np.mean(deltas))
+
+
+def _spectral_flux(loud_spectra: np.ndarray) -> float:
+    if loud_spectra.shape[0] < 2:
+        return 0.0
+    magnitudes = np.sqrt(np.maximum(loud_spectra, 0.0))
+    previous = magnitudes[:-1]
+    following = magnitudes[1:]
+    numerator = np.sum(previous * following, axis=1)
+    denominator = np.linalg.norm(previous, axis=1) * np.linalg.norm(following, axis=1)
+    similarity = np.divide(numerator, denominator, out=np.zeros_like(numerator), where=denominator > 0.0)
+    return float(np.mean(1.0 - similarity))
+
+
+def _waveform_crest(samples: np.ndarray, sample_rate: int, start_s: float, end_s: float) -> float:
+    i0 = max(0, int(start_s * sample_rate))
+    i1 = min(samples.size, int(np.ceil(end_s * sample_rate)))
+    span = samples[i0:i1]
+    if span.size == 0:
+        return 0.0
+    rms = float(np.sqrt(np.mean(span * span)))
+    if rms <= 0.0:
+        return 0.0
+    return float(np.max(np.abs(span)) / rms)
 
 
 def _range_correlation(
@@ -217,11 +354,13 @@ def measure(
                 for index, (name, _, _) in enumerate(BANDS):
                     features[name] = float(loud_bands[index] / band_total)
         loud_times = times[loud]
-        features["mod_hz"], features["mod_prominence"] = _modulation(
-            samples,
-            sample_rate,
-            float(loud_times[0]),
-            float(loud_times[-1] + FRAME_S),
-        )
+        loud_start = float(loud_times[0])
+        loud_end = float(loud_times[-1] + FRAME_S)
+        features["low_band_crest"], features["low_band_flatness"] = _low_band_tone(mean_power, freqs)
+        features["harmonic_hz"] = _harmonic_hz(mean_power, sample_rate)
+        features.update(_envelope_features(samples, sample_rate, loud_start, loud_end))
+        features["band_flux"] = _band_flux(bands[loud])
+        features["spectral_flux"] = _spectral_flux(spectra[loud])
+        features["waveform_crest"] = _waveform_crest(samples, sample_rate, loud_start, loud_end)
     features["level_vs_range_corr"] = _range_correlation(times, rms, wav_t0, slant_series)
     return frames, features

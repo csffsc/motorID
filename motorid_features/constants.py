@@ -82,6 +82,16 @@ AUDIO_COLUMNS = [
     "band_4k_8k",
     "mod_hz",
     "mod_prominence",
+    "low_band_crest",
+    "low_band_flatness",
+    "harmonic_hz",
+    "mod_hz_2",
+    "mod_peak_ratio",
+    "mod_share_15_40",
+    "mod_share_40_80",
+    "band_flux",
+    "spectral_flux",
+    "waveform_crest",
     "level_vs_range_corr",
 ]
 

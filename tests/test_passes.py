@@ -160,7 +160,78 @@ class AudioTests(unittest.TestCase):
         self.assertGreater(features["band_200_1000"], 0.5)
         self.assertAlmostEqual(features["mod_hz"], 40.0, delta=2.0)
         self.assertGreater(features["mod_prominence"], 5.0)
+        self.assertEqual(features["mod_hz_2"], 0.0)
+        self.assertEqual(features["mod_peak_ratio"], 0.0)
         self.assertIsNone(features["level_vs_range_corr"])
+
+    def test_harmonic_stack_is_peaked_in_the_low_band(self) -> None:
+        sample_rate = 32000
+        times = np.arange(int(sample_rate * 4)) / sample_rate
+        stack = sum(np.sin(2 * np.pi * freq * times) for freq in (100.0, 200.0, 300.0, 400.0))
+        samples = stack / 4.0 * 0.4
+        _, features = measure(samples, sample_rate, 1, None, [])
+        self.assertAlmostEqual(features["harmonic_hz"], 100.0, delta=5.0)
+        self.assertGreater(features["low_band_crest"], 5.0)
+        self.assertLess(features["low_band_flatness"], 0.05)
+
+    def test_two_rate_envelope_keeps_the_second_peak(self) -> None:
+        sample_rate = 32000
+        times = np.arange(int(sample_rate * 4)) / sample_rate
+        carrier = np.sin(2 * np.pi * 800 * times)
+        envelope = 1.0 + 0.55 * np.sin(2 * np.pi * 70 * times) + 0.25 * np.sin(2 * np.pi * 30 * times)
+        _, features = measure(carrier * envelope * 0.3, sample_rate, 1, None, [])
+        self.assertAlmostEqual(features["mod_hz"], 70.0, delta=2.0)
+        self.assertAlmostEqual(features["mod_hz_2"], 30.0, delta=2.0)
+        self.assertGreater(features["mod_peak_ratio"], 0.0)
+        self.assertLess(features["mod_peak_ratio"], 1.0)
+        self.assertGreater(features["mod_share_40_80"], features["mod_share_15_40"])
+
+    def test_band_switch_has_more_flux_than_a_steady_tone(self) -> None:
+        sample_rate = 32000
+        times = np.arange(int(sample_rate * 4)) / sample_rate
+        steady = 0.4 * np.sin(2 * np.pi * 150 * times)
+        half = times.size // 2
+        switched = np.concatenate(
+            [
+                np.sin(2 * np.pi * 150 * times[:half]),
+                np.sin(2 * np.pi * 3000 * times[half:]),
+            ]
+        )
+        _, steady_features = measure(steady, sample_rate, 1, None, [])
+        _, switched_features = measure(switched * 0.4, sample_rate, 2, None, [])
+        self.assertGreater(switched_features["band_flux"], steady_features["band_flux"])
+        self.assertGreater(switched_features["spectral_flux"], steady_features["spectral_flux"])
+
+    def test_impulse_train_has_a_higher_crest_than_a_sine(self) -> None:
+        sample_rate = 32000
+        times = np.arange(int(sample_rate * 4)) / sample_rate
+        sine = 0.5 * np.sin(2 * np.pi * 200 * times)
+        impulse = np.zeros_like(times)
+        impulse[::500] = 0.9
+        _, sine_features = measure(sine, sample_rate, 1, None, [])
+        _, impulse_features = measure(impulse, sample_rate, 2, None, [])
+        self.assertGreater(sine_features["waveform_crest"], 1.2)
+        self.assertGreater(impulse_features["waveform_crest"], sine_features["waveform_crest"])
+
+    def test_noise_stores_zero_for_a_missing_harmonic_peak(self) -> None:
+        sample_rate = 32000
+        times = np.arange(int(sample_rate * 4)) / sample_rate
+        noise = np.random.default_rng(1).normal(0.0, 0.05, times.size)
+        _, features = measure(noise, sample_rate, 1, None, [])
+        self.assertEqual(features["harmonic_hz"], 0.0)
+        for name in (
+            "low_band_crest",
+            "low_band_flatness",
+            "mod_hz",
+            "mod_prominence",
+            "mod_share_15_40",
+            "mod_share_40_80",
+            "band_flux",
+            "spectral_flux",
+            "waveform_crest",
+        ):
+            self.assertIsNotNone(features[name])
+            self.assertTrue(np.isfinite(features[name]))
 
     def test_clip_fraction(self) -> None:
         samples = np.ones(32000, dtype=np.float64)
@@ -288,6 +359,9 @@ class BuildTests(unittest.TestCase):
             self.assertIn("snap_geom_rate", columns)
             self.assertIn("manufacturer", columns)
             self.assertIn("mod_hz", columns)
+            self.assertIn("harmonic_hz", columns)
+            self.assertIn("band_flux", columns)
+            self.assertIn("waveform_crest", columns)
             self.assertIn("engine_family", columns)
             names = [row[1] for row in saved.execute("PRAGMA table_info(passes)")]
             values = saved.execute("SELECT * FROM passes").fetchone()
