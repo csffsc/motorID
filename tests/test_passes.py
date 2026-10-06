@@ -320,6 +320,38 @@ class LabelTests(unittest.TestCase):
         self.assertEqual(serial[4]["engine_family"], "piston")
         self.assertEqual([done for done, _total, _hex in progress], [1, 2, 3])
 
+    def test_apply_phase_counts_every_take(self) -> None:
+        aircraft_csv = (
+            "ICAO,Registration,ModelICAO,Manufacturer,Model,Operator\n"
+            "AAAAAA,N1,B39M,Boeing,737,United\n"
+            "BBBBBB,N2,B39M,Boeing,737,Delta\n"
+        )
+
+        def fetch(url: str) -> tuple[int, str]:
+            if "aircraft/schema-01" in url:
+                return 200, aircraft_csv
+            if url.endswith("/B.csv"):
+                return 200, (
+                    "ICAO,Manufacturer,Model,Engines,EngineTypeCode,EnginePlacementCode,"
+                    "SpeciesCode,WakeTurbulenceCode,IsActive\n"
+                    "B39M,Boeing,737,2,J,,L,L,1\n"
+                )
+            return 404, ""
+
+        applied: list[int] = []
+
+        def record_apply(done: int, total: int, _hex: str) -> None:
+            applied.append(done)
+            self.assertEqual(total, 2)
+
+        rows = [
+            {"icao24": "aaaaaa", "label_resolved": 0},
+            {"icao24": "bbbbbb", "label_resolved": 0},
+        ]
+        apply_lookups(rows, fetch=fetch, on_apply=record_apply, workers=2)
+        self.assertEqual(applied, [1, 2])
+        self.assertEqual(rows[0]["engine_family"], "jet")
+
     def test_worker_error_prints_without_waiting_for_the_other_lookups(self) -> None:
         release = threading.Event()
 

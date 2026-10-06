@@ -223,7 +223,13 @@ def _adapt(value: object) -> object:
     return str(value)
 
 
-def _write_sqlite(path: Path, rows: list[dict], frames: list[dict], columns: list[str]) -> None:
+def _write_sqlite(
+    path: Path,
+    rows: list[dict],
+    frames: list[dict],
+    columns: list[str],
+    progress: Progress | None = None,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         path.unlink()
@@ -234,20 +240,44 @@ def _write_sqlite(path: Path, rows: list[dict], frames: list[dict], columns: lis
         conn.execute(f"CREATE TABLE passes ({declared})")
         placeholders = ", ".join("?" for _ in columns)
         quoted = ", ".join(f'"{name}"' for name in columns)
-        conn.executemany(
+        _executemany_progress(
+            conn,
             f"INSERT INTO passes ({quoted}) VALUES ({placeholders})",
             [tuple(_adapt(row.get(name)) for name in columns) for row in rows],
+            progress,
+            "writing passes",
         )
         frame_decl = "take_id INTEGER, t_s REAL, rms REAL, band_20_200 REAL, band_200_1000 REAL, band_1k_4k REAL, band_4k_8k REAL"
         conn.execute(f"CREATE TABLE audio_frames ({frame_decl})")
         if frames:
-            conn.executemany(
+            _executemany_progress(
+                conn,
                 f"INSERT INTO audio_frames ({', '.join(_FRAME_COLUMNS)}) VALUES ({', '.join('?' for _ in _FRAME_COLUMNS)})",
                 [tuple(_adapt(frame[name]) for name in _FRAME_COLUMNS) for frame in frames],
+                progress,
+                "writing audio frames",
             )
         conn.commit()
     finally:
         conn.close()
+
+
+def _executemany_progress(
+    conn: sqlite3.Connection,
+    sql: str,
+    values: list[tuple],
+    progress: Progress | None,
+    title: str,
+) -> None:
+    total = len(values)
+    if progress is not None:
+        progress.update(title, 0, total, "")
+    step = 5000
+    for offset in range(0, total, step):
+        chunk = values[offset : offset + step]
+        conn.executemany(sql, chunk)
+        if progress is not None:
+            progress.update(title, min(offset + step, total), total, "")
 
 
 def _write_csv(path: Path, rows: list[dict], columns: list[str]) -> None:
@@ -398,10 +428,24 @@ def build(
     def _lookup_progress(done: int, total: int, hex_code: str) -> None:
         progress.update(lookup_title, done, total, hex_code)
 
+    def _apply_progress(done: int, total: int, hex_code: str) -> None:
+        progress.update("applying engine family", done, total, hex_code)
+
     if fetch is None:
-        apply_lookups(rows, on_progress=_lookup_progress, workers=lookup_workers)
+        apply_lookups(
+            rows,
+            on_progress=_lookup_progress,
+            on_apply=_apply_progress,
+            workers=lookup_workers,
+        )
     else:
-        apply_lookups(rows, fetch=fetch, on_progress=_lookup_progress, workers=lookup_workers)
+        apply_lookups(
+            rows,
+            fetch=fetch,
+            on_progress=_lookup_progress,
+            on_apply=_apply_progress,
+            workers=lookup_workers,
+        )
 
     progress.update("writing pass table", 0, 1, "passes.sqlite")
 
@@ -410,7 +454,7 @@ def build(
             row.setdefault(name, None)
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    _write_sqlite(out_dir / "passes.sqlite", rows, frames, columns)
+    _write_sqlite(out_dir / "passes.sqlite", rows, frames, columns, progress)
     _write_csv(out_dir / "passes.csv", rows, columns)
     reason = training_block_reason(rows)
     report = render(rows, counts, str(db_path), datetime.now(timezone.utc))

@@ -394,8 +394,10 @@ def _stamp_lookups(
     reported: set[str],
     parsed: dict[str, list[dict[str, str]]],
     faa_cache: dict[str, dict | None],
+    on_apply=None,
 ) -> None:
-    for row in rows:
+    total = len(rows)
+    for index, row in enumerate(rows, start=1):
         found = lookup_one(
             str(row.get("icao24") or ""),
             fetch,
@@ -406,12 +408,15 @@ def _stamp_lookups(
             faa_cache=faa_cache,
         )
         row.update(found)
+        if on_apply is not None:
+            on_apply(index, total, str(row.get("icao24") or ""))
 
 
 def apply_lookups(
     rows: list[dict],
     fetch=fetch_text,
     on_progress=None,
+    on_apply=None,
     workers: int | None = None,
 ) -> None:
     """Look up each row. `workers` above 1 fetches unresolved hexes on threads first.
@@ -458,7 +463,7 @@ def apply_lookups(
             raise
         finally:
             shutdown_executor(executor, failed=failed)
-        _stamp_lookups(rows, fetch, cache, statuses, reported, parsed, faa_cache)
+        _stamp_lookups(rows, fetch, cache, statuses, reported, parsed, faa_cache, on_apply)
         return
 
     total = len(rows)
