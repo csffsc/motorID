@@ -514,8 +514,26 @@ class WavPoolTests(unittest.TestCase):
             def fetch(url: str) -> tuple[int, str]:
                 return 404, ""
 
-            serial = build(db_path, root / "serial", fetch=fetch, workers=1)
-            parallel = build(db_path, root / "parallel", fetch=fetch, workers=2)
+            serial_panel = io.StringIO()
+            parallel_panel = io.StringIO()
+            serial = build(
+                db_path,
+                root / "serial",
+                fetch=fetch,
+                workers=1,
+                progress=Progress(stream=serial_panel, enabled=True),
+            )
+            parallel = build(
+                db_path,
+                root / "parallel",
+                fetch=fetch,
+                workers=2,
+                progress=Progress(stream=parallel_panel, enabled=True),
+            )
+            self.assertIn("measuring wavs", serial_panel.getvalue())
+            self.assertNotIn("workers", serial_panel.getvalue())
+            self.assertIn("measuring wavs  2 workers", parallel_panel.getvalue())
+            self.assertIn("looking up engine family  2 workers", parallel_panel.getvalue())
             self.assertEqual(serial["takes"], 2)
             self.assertEqual(parallel["frames"], serial["frames"])
             self.assertGreater(serial["frames"], 0)
@@ -527,9 +545,16 @@ class WavPoolTests(unittest.TestCase):
             parallel_centroids = parallel_db.execute(
                 "SELECT take_id, centroid_hz, wav_resolved FROM passes ORDER BY take_id"
             ).fetchall()
+            label_sql = (
+                "SELECT take_id, engine_family, label_resolved, lookup_error, lookup_icao_type "
+                "FROM passes ORDER BY take_id"
+            )
+            serial_labels = serial_db.execute(label_sql).fetchall()
+            parallel_labels = parallel_db.execute(label_sql).fetchall()
             serial_db.close()
             parallel_db.close()
             self.assertEqual(parallel_centroids, serial_centroids)
+            self.assertEqual(parallel_labels, serial_labels)
             self.assertEqual(parallel_centroids[0][2], 1)
             self.assertEqual(parallel_centroids[1][2], 1)
 
@@ -574,6 +599,62 @@ def _write_passes(path: Path, rows: list[dict]) -> None:
         )
     connection.commit()
     connection.close()
+
+
+class ScoringPoolTests(unittest.TestCase):
+    def test_two_worker_hex_split_matches_one_worker(self) -> None:
+        rows = _two_families()
+        with patch("motorid_features.classify.ProcessPoolExecutor") as pool:
+            one = {
+                model: leave_one_hex_out(rows, model, workers=1) for model in ("audio", "telemetry")
+            }
+            pool.assert_not_called()
+        two = {model: leave_one_hex_out(rows, model, workers=2) for model in ("audio", "telemetry")}
+        uneven = {model: leave_one_hex_out(rows, model, workers=4) for model in ("audio", "telemetry")}
+        for model in ("audio", "telemetry"):
+            self.assertEqual(two[model]["status"], "run")
+            self.assertEqual(two[model]["predictions"], one[model]["predictions"])
+            self.assertEqual(uneven[model]["predictions"], one[model]["predictions"])
+
+    def test_two_worker_diagnostic_grid_matches_one_worker(self) -> None:
+        rows = _two_families()
+        with patch("motorid_features.classify.ProcessPoolExecutor") as pool:
+            one = evaluate_rows(rows, workers=1)
+            pool.assert_not_called()
+        two = evaluate_rows(rows, workers=2)
+        one_grid = one["by_acquisition_era"]["post_cutoff"]["diagnostic_grid"]
+        two_grid = two["by_acquisition_era"]["post_cutoff"]["diagnostic_grid"]
+        self.assertEqual(two_grid, one_grid)
+        self.assertEqual(set(two_grid["percentiles"]), {"90", "95", "99"})
+        self.assertEqual(set(two_grid["centers"]), {"1", "2", "3", "4"})
+        self.assertIn("features", two_grid["compact_vector"])
+
+    def test_scoring_progress_names_workers_when_more_than_one(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            db = root / "motorid.sqlite"
+            db.write_bytes(b"")
+            out = root / "out"
+            out.mkdir()
+            _write_passes(out / "passes.sqlite", _two_families())
+            titles: list[str] = []
+
+            def capture(self, title: str, done: int, total: int, detail: str = "") -> None:
+                titles.append(title)
+
+            blank = {"result": "no score", "wavs_opened": 0, "reason": ""}
+            with patch("classify_passes.evaluate_rows", return_value=blank), patch(
+                "classify_passes.write_run_log"
+            ), patch.object(Progress, "update", capture):
+                run(db, root / "wavs", out, reuse=True, workers=2)
+            self.assertIn("scoring  2 workers", titles)
+            titles.clear()
+            with patch("classify_passes.evaluate_rows", return_value=blank), patch(
+                "classify_passes.write_run_log"
+            ), patch.object(Progress, "update", capture):
+                run(db, root / "wavs", out, reuse=True, workers=1)
+            self.assertIn("scoring", titles)
+            self.assertFalse(any(title.startswith("scoring ") for title in titles))
 
 
 class AcquisitionEraTests(unittest.TestCase):

@@ -14,7 +14,7 @@ import numpy as np
 
 from motorid_features.audio import measure, read_wav
 from motorid_features.constants import AUDIO_COLUMNS, LABEL_COLUMNS, SBS_AGG_STATS
-from motorid_features.labels import apply_lookups
+from motorid_features.labels import apply_lookups, unresolved_hexes
 from motorid_features.progress import Progress
 from motorid_features.report import render
 from motorid_features.telemetry import (
@@ -266,13 +266,18 @@ def measure_take_wav(job: tuple) -> tuple[int, list[dict], dict]:
     return int(take_id), frames, features
 
 
+def configured_worker_count(workers: int | None = None) -> int:
+    """Requested workers, or one less than the core count."""
+    if workers is None:
+        return max(1, (os.cpu_count() or 2) - 1)
+    return max(1, int(workers))
+
+
 def wav_worker_count(job_count: int, workers: int | None = None) -> int:
     """One process per core, leaving one core free. A single wav stays in-process."""
     if job_count <= 1:
         return 1
-    if workers is None:
-        workers = max(1, (os.cpu_count() or 2) - 1)
-    return max(1, min(int(workers), job_count))
+    return max(1, min(configured_worker_count(workers), job_count))
 
 
 def _measure_wavs(
@@ -374,13 +379,21 @@ def build(
 
     frames = _measure_wavs(rows, db_path.parent, wav_dir, workers, progress)
 
+    pending_hexes = unresolved_hexes(rows)
+    lookup_workers = wav_worker_count(len(pending_hexes), workers) if pending_hexes else 1
+    lookup_title = (
+        "looking up engine family"
+        if lookup_workers == 1
+        else f"looking up engine family  {lookup_workers} workers"
+    )
+
     def _lookup_progress(done: int, total: int, hex_code: str) -> None:
-        progress.update("looking up engine family", done, total, hex_code)
+        progress.update(lookup_title, done, total, hex_code)
 
     if fetch is None:
-        apply_lookups(rows, on_progress=_lookup_progress)
+        apply_lookups(rows, on_progress=_lookup_progress, workers=lookup_workers)
     else:
-        apply_lookups(rows, fetch=fetch, on_progress=_lookup_progress)
+        apply_lookups(rows, fetch=fetch, on_progress=_lookup_progress, workers=lookup_workers)
 
     progress.update("writing pass table", 0, 1, "passes.sqlite")
 

@@ -1,10 +1,14 @@
 """Hex to type and engine family via the Virtual Radar standing data."""
 
+from __future__ import annotations
+
 import csv
 import io
 import json
+import threading
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 _AIRCRAFT_URL = (
     "https://raw.githubusercontent.com/vradarserver/standing-data/main/"
@@ -64,10 +68,84 @@ def _aircraft_row(rows: list[dict[str, str]], icao24: str) -> dict[str, str] | N
     return None
 
 
+def unresolved_hexes(rows: list[dict]) -> list[str]:
+    """Hexes that still need a family lookup, in first-seen order."""
+    hexes: list[str] = []
+    seen: set[str] = set()
+    for row in rows:
+        if row.get("label_resolved"):
+            continue
+        text = str(row.get("icao24") or "")
+        key = text.strip().upper()
+        if key in seen:
+            continue
+        seen.add(key)
+        hexes.append(text)
+    return hexes
+
+
+def _store_fetch(
+    url: str,
+    fetch,
+    cache: dict[str, str],
+    statuses: dict[str, int],
+    lock: threading.Lock | None,
+) -> tuple[str, int | None]:
+    """Return the cached body and the HTTP status when this call stores it."""
+    if lock is None:
+        if url in cache:
+            return cache[url], None
+        status, body = fetch(url)
+        stored = body if status == 200 else ""
+        cache[url] = stored
+        statuses[url] = status
+        return stored, status
+    with lock:
+        if url in cache:
+            return cache[url], None
+    status, body = fetch(url)
+    stored = body if status == 200 else ""
+    with lock:
+        if url in cache:
+            return cache[url], None
+        cache[url] = stored
+        statuses[url] = status
+        return stored, status
+
+
+def _note_model_http_error(
+    url: str,
+    fetched_status: int | None,
+    statuses: dict[str, int],
+    reported: set[str],
+    result: dict[str, object],
+) -> None:
+    """The first row to need a failed model table records the HTTP status.
+
+    Later rows for that same URL keep the older "not in model table" error.
+    A warm cache still follows that row order.
+    """
+    if fetched_status is not None:
+        if fetched_status != 200 and result["lookup_error"] is None:
+            result["lookup_error"] = f"model type HTTP {fetched_status}"
+        reported.add(url)
+        return
+    status = statuses.get(url)
+    if status is None or url in reported:
+        return
+    reported.add(url)
+    if status != 200 and result["lookup_error"] is None:
+        result["lookup_error"] = f"model type HTTP {status}"
+
+
 def lookup_one(
     icao24: str,
     fetch,
     cache: dict[str, str],
+    *,
+    lock: threading.Lock | None = None,
+    statuses: dict[str, int] | None = None,
+    reported: set[str] | None = None,
 ) -> dict[str, object]:
     result: dict[str, object] = {
         "lookup_registration": None,
@@ -81,25 +159,25 @@ def lookup_one(
         "label_resolved": 0,
         "lookup_error": None,
     }
+    if statuses is None:
+        statuses = {}
+    if reported is None:
+        reported = set()
     hex_code = (icao24 or "").strip().upper()
     if len(hex_code) < 3:
         result["lookup_error"] = "icao24 too short"
         return result
     shard = aircraft_shard(hex_code)
     shard_url = _AIRCRAFT_URL.format(shard=shard)
-    if shard_url not in cache:
-        status, body = fetch(shard_url)
-        cache[shard_url] = body if status == 200 else ""
-    aircraft = _aircraft_row(_rows(cache[shard_url]), hex_code) if cache[shard_url] else None
+    shard_body, _shard_status = _store_fetch(shard_url, fetch, cache, statuses, lock)
+    aircraft = _aircraft_row(_rows(shard_body), hex_code) if shard_body else None
     if aircraft is None:
         adsb_url = _ADSBDB_URL.format(icao=hex_code.lower())
-        if adsb_url not in cache:
-            status, body = fetch(adsb_url)
-            cache[adsb_url] = body if status == 200 else ""
+        adsb_body, _adsb_status = _store_fetch(adsb_url, fetch, cache, statuses, lock)
         aircraft_json: dict = {}
-        if cache[adsb_url]:
+        if adsb_body:
             try:
-                payload = json.loads(cache[adsb_url])
+                payload = json.loads(adsb_body)
                 aircraft_json = payload.get("response", {}).get("aircraft", {}) or {}
             except json.JSONDecodeError:
                 aircraft_json = {}
@@ -125,12 +203,9 @@ def lookup_one(
         return result
     letter = type_code[0].upper()
     model_url = _MODEL_URL.format(letter=letter)
-    if model_url not in cache:
-        status, body = fetch(model_url)
-        cache[model_url] = body if status == 200 else ""
-        if status != 200 and result["lookup_error"] is None:
-            result["lookup_error"] = f"model type HTTP {status}"
-    model = _active_model(_rows(cache[model_url]), type_code) if cache[model_url] else None
+    model_body, fetched_status = _store_fetch(model_url, fetch, cache, statuses, lock)
+    _note_model_http_error(model_url, fetched_status, statuses, reported, result)
+    model = _active_model(_rows(model_body), type_code) if model_body else None
     if model is None:
         if result["lookup_error"] is None:
             result["lookup_error"] = f"type {type_code} not in model table"
@@ -149,11 +224,69 @@ def lookup_one(
     return result
 
 
-def apply_lookups(rows: list[dict], fetch=fetch_text, on_progress=None) -> None:
+def _stamp_lookups(
+    rows: list[dict],
+    fetch,
+    cache: dict[str, str],
+    statuses: dict[str, int],
+    reported: set[str],
+) -> None:
+    for row in rows:
+        found = lookup_one(
+            str(row.get("icao24") or ""),
+            fetch,
+            cache,
+            statuses=statuses,
+            reported=reported,
+        )
+        row.update(found)
+
+
+def apply_lookups(
+    rows: list[dict],
+    fetch=fetch_text,
+    on_progress=None,
+    workers: int | None = None,
+) -> None:
+    """Look up each row. `workers` above 1 fetches unresolved hexes on threads first.
+
+    The thread pool finishes before results are written, in row order, so a
+    parallel run matches the serial lookup. Progress events may finish out of
+    order; row fields do not depend on that order.
+    """
     cache: dict[str, str] = {}
+    statuses: dict[str, int] = {}
+    reported: set[str] = set()
+    hexes = unresolved_hexes(rows)
+    worker_count = 1 if not hexes or workers is None else max(1, min(int(workers), len(hexes)))
+    if worker_count > 1:
+        lock = threading.Lock()
+
+        def warm(hex_code: str) -> str:
+            lookup_one(hex_code, fetch, cache, lock=lock, statuses=statuses)
+            return hex_code.strip().upper()
+
+        with ThreadPoolExecutor(max_workers=worker_count) as executor:
+            waiting = [executor.submit(warm, hex_code) for hex_code in hexes]
+            done = 0
+            total = len(hexes)
+            for future in as_completed(waiting):
+                hex_code = future.result()
+                done += 1
+                if on_progress is not None:
+                    on_progress(done, total, hex_code)
+        _stamp_lookups(rows, fetch, cache, statuses, reported)
+        return
+
     total = len(rows)
     for index, row in enumerate(rows, start=1):
-        found = lookup_one(str(row.get("icao24") or ""), fetch, cache)
+        found = lookup_one(
+            str(row.get("icao24") or ""),
+            fetch,
+            cache,
+            statuses=statuses,
+            reported=reported,
+        )
         row.update(found)
         if on_progress is not None:
             on_progress(index, total, str(row.get("icao24") or ""))

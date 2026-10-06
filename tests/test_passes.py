@@ -12,7 +12,7 @@ import numpy as np
 
 from motorid_features.audio import measure, read_wav
 from motorid_features.build import build
-from motorid_features.labels import engine_family, lookup_one
+from motorid_features.labels import apply_lookups, engine_family, lookup_one
 from motorid_features.telemetry import (
     bearing_deg,
     build_row,
@@ -269,6 +269,51 @@ class LabelTests(unittest.TestCase):
         self.assertEqual(found["lookup_icao_type"], "B39M")
         self.assertEqual(found["label_resolved"], 1)
         self.assertIsNone(found["lookup_error"])
+
+    def test_parallel_lookup_matches_serial_including_shared_failures(self) -> None:
+        aircraft_csv = (
+            "ICAO,Registration,ModelICAO,Manufacturer,Model,Operator\n"
+            "AAAAAA,N1,B39M,Boeing,737,United\n"
+            "BBBBBB,N2,B738,Boeing,737,Delta\n"
+            "CCCCCC,N3,C172,Cessna,172,Owner\n"
+        )
+
+        def fetch(url: str) -> tuple[int, str]:
+            if "aircraft/schema-01" in url:
+                return 200, aircraft_csv
+            if url.endswith("/C.csv"):
+                return 200, (
+                    "ICAO,Manufacturer,Model,Engines,EngineTypeCode,EnginePlacementCode,"
+                    "SpeciesCode,WakeTurbulenceCode,IsActive\n"
+                    "C172,Cessna,172,1,P,,L,L,1\n"
+                )
+            if "model-type" in url:
+                return 404, ""
+            return 404, ""
+
+        serial = [
+            {"icao24": "aaaaaa", "label_resolved": 0},
+            {"icao24": "aaaaaa", "label_resolved": 0},
+            {"icao24": "bbbbbb", "label_resolved": 0},
+            {"icao24": "cccccc", "label_resolved": 0},
+            {"icao24": "cccccc", "label_resolved": 1, "engine_family": "keep"},
+        ]
+        parallel = [dict(row) for row in serial]
+        progress: list[tuple[int, int, str]] = []
+
+        def record(done: int, total: int, hex_code: str) -> None:
+            progress.append((done, total, hex_code))
+
+        apply_lookups(serial, fetch=fetch, workers=1)
+        apply_lookups(parallel, fetch=fetch, on_progress=record, workers=4)
+        self.assertEqual(parallel, serial)
+        self.assertEqual(serial[0]["lookup_error"], "model type HTTP 404")
+        self.assertEqual(serial[1]["lookup_error"], "type B39M not in model table")
+        self.assertEqual(serial[2]["lookup_error"], "type B738 not in model table")
+        self.assertEqual(serial[3]["engine_family"], "piston")
+        self.assertEqual(serial[4]["engine_family"], "piston")
+        self.assertEqual([done for done, _total, _hex in progress], [1, 2, 3])
+        self.assertEqual(sorted(hex_code for _done, _total, hex_code in progress), ["AAAAAA", "BBBBBB", "CCCCCC"])
 
 
 class BuildTests(unittest.TestCase):

@@ -5,14 +5,17 @@ Embeddings, ICAO-type heads, fine-tuning, and tail-number classes are human deci
 
 import json
 import math
+import multiprocessing
 from collections import Counter, defaultdict
 from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal, Never
 
 import numpy as np
 
+from motorid_features.build import wav_worker_count
 from motorid_features.constants import TRAIN_HANDFUL
 from motorid_features.telemetry import parse_time, wav_start_utc
 
@@ -630,24 +633,29 @@ def _eligible_hexes(rows: list[dict]) -> list[str]:
     return sorted(eligible)
 
 
-def leave_one_hex_out(
+def _split_batches(items: list[str], count: int) -> list[list[str]]:
+    total = len(items)
+    batches: list[list[str]] = []
+    for index in range(count):
+        start = index * total // count
+        end = (index + 1) * total // count
+        if start < end:
+            batches.append(items[start:end])
+    return batches
+
+
+def _score_hex_batch(
     rows: list[dict],
+    identities: list[str],
     model: ModelName,
-    *,
-    percentile: float = REJECT_PERCENTILE,
-    n_centers: int = 1,
-    features: tuple[str, ...] | None = None,
-) -> dict:
+    percentile: float,
+    n_centers: int,
+    features: tuple[str, ...] | None,
+) -> list[dict]:
+    """Score one contiguous slice of eligible hexes. The training side is every other hex."""
     grouped = _group_hex(rows)
-    eligible = _eligible_hexes(rows)
-    if not eligible:
-        return {
-            "status": "not run",
-            "reason": "no hex has a sibling in the same class",
-            "predictions": [],
-        }
     predictions: list[dict] = []
-    for identity in eligible:
+    for identity in identities:
         train = [row for other, group in grouped.items() if other != identity for row in group]
         if not train:
             continue
@@ -662,6 +670,37 @@ def leave_one_hex_out(
                 features=features,
             )
         )
+    return predictions
+
+
+def leave_one_hex_out(
+    rows: list[dict],
+    model: ModelName,
+    *,
+    percentile: float = REJECT_PERCENTILE,
+    n_centers: int = 1,
+    features: tuple[str, ...] | None = None,
+    workers: int | None = None,
+) -> dict:
+    eligible = _eligible_hexes(rows)
+    if not eligible:
+        return {
+            "status": "not run",
+            "reason": "no hex has a sibling in the same class",
+            "predictions": [],
+        }
+    worker_count = wav_worker_count(len(eligible), workers)
+    if worker_count == 1:
+        predictions = _score_hex_batch(rows, eligible, model, percentile, n_centers, features)
+    else:
+        batches = _split_batches(eligible, worker_count)
+        context = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(max_workers=worker_count, mp_context=context) as executor:
+            futures = [
+                executor.submit(_score_hex_batch, rows, batch, model, percentile, n_centers, features)
+                for batch in batches
+            ]
+            predictions = [item for future in futures for item in future.result()]
     if not predictions:
         return {"status": "not run", "reason": "no fold had a training side", "predictions": []}
     return {"status": "run", "predictions": predictions}
@@ -1079,6 +1118,7 @@ def _evaluate_scope(
     models: tuple[ModelName, ...],
     evaluation_scope: EvaluationScope,
     cutoff: datetime,
+    workers: int | None = None,
 ) -> tuple[dict, list[dict]]:
     """Fit one acquisition scope. Empty and under-supported scopes still return no score."""
     if not rows:
@@ -1121,7 +1161,7 @@ def _evaluate_scope(
             continue
         supported = [row for row in group if _resolved_family(row) in qualified]
         unsupported = [row for row in group if _resolved_family(row) not in qualified and _resolved_family(row)]
-        loho = _closed_models(supported, models, leave_one_hex_out)
+        loho = {model: leave_one_hex_out(supported, model, workers=workers) for model in models}
         lodo = _closed_models(supported, models, leave_one_day_out)
         open_parts: dict[str, list[dict]] = {model: [] for model in models}
         open_meta: list[dict] = []
@@ -1210,7 +1250,7 @@ def _evaluate_scope(
         report["radius_diagnostics"] = _radius_diagnostics(predictions, truth)
         if planned:
             report["debug"] = _prediction_debug(rows, planned[0], primary["open_set"])
-            report["diagnostic_grid"] = _diagnostic_grid(planned[0]["supported"])
+            report["diagnostic_grid"] = _diagnostic_grid(planned[0]["supported"], workers=workers)
     return report, predictions
 
 
@@ -1219,6 +1259,7 @@ def evaluate_rows(
     prediction_writer: Callable[[list[dict]], None] | None = None,
     models: tuple[ModelName, ...] = ("audio", "telemetry"),
     acquisition_cutoff: datetime = DEFAULT_ACQUISITION_CUTOFF,
+    workers: int | None = None,
 ) -> dict:
     """Screen once, then score pre-cutoff, post-cutoff, and mixed diagnostic scopes separately.
 
@@ -1267,9 +1308,9 @@ def evaluate_rows(
         mixed_report = _scope_report("mixed_diagnostic", "no score", reason, models)
         scoped_predictions: list[dict] = []
     else:
-        pre_report, pre_predictions = _evaluate_scope(pre_rows, models, "pre_cutoff", cutoff)
-        post_report, post_predictions = _evaluate_scope(post_rows, models, "post_cutoff", cutoff)
-        mixed_report, mixed_predictions = _evaluate_scope(clean, models, "mixed_diagnostic", cutoff)
+        pre_report, pre_predictions = _evaluate_scope(pre_rows, models, "pre_cutoff", cutoff, workers)
+        post_report, post_predictions = _evaluate_scope(post_rows, models, "post_cutoff", cutoff, workers)
+        mixed_report, mixed_predictions = _evaluate_scope(clean, models, "mixed_diagnostic", cutoff, workers)
         scoped_predictions = post_predictions + pre_predictions + mixed_predictions
 
     if prediction_writer is not None and scoped_predictions:
@@ -1698,26 +1739,52 @@ def _grid_counts(predictions: list[dict], truth: dict[int, str | None]) -> dict:
     }
 
 
-def _diagnostic_grid(rows: list[dict]) -> dict:
+_GridKind = Literal["percentile", "centers", "compact"]
+
+
+def _run_grid_job(rows: list[dict], kind: _GridKind, value: float) -> list[dict]:
+    """One diagnostic-grid row. Always in-process so it does not nest a hex pool."""
+    if kind == "percentile":
+        fold = leave_one_hex_out(rows, "audio", percentile=value, workers=1)
+    elif kind == "centers":
+        fold = leave_one_hex_out(rows, "audio", n_centers=int(value), workers=1)
+    elif kind == "compact":
+        fold = leave_one_hex_out(rows, "audio", features=COMPACT_AUDIO_FEATURES, workers=1)
+    else:
+        unexpected: Never = kind
+        raise AssertionError(unexpected)
+    return list(fold.get("predictions") or [])
+
+
+def _diagnostic_grid(rows: list[dict], workers: int | None = None) -> dict:
     truth = _truth_map(rows)
-    percentiles = {
-        str(int(percentile)): _grid_counts(
-            leave_one_hex_out(rows, "audio", percentile=percentile).get("predictions") or [],
-            truth,
-        )
-        for percentile in _GRID_PERCENTILES
-    }
-    centers = {
-        str(count): _grid_counts(
-            leave_one_hex_out(rows, "audio", n_centers=count).get("predictions") or [],
-            truth,
-        )
-        for count in _GRID_CENTERS
-    }
-    compact = _grid_counts(
-        leave_one_hex_out(rows, "audio", features=COMPACT_AUDIO_FEATURES).get("predictions") or [],
-        truth,
-    )
+    jobs: list[tuple[_GridKind, float]] = [("percentile", percentile) for percentile in _GRID_PERCENTILES]
+    jobs.extend(("centers", float(count)) for count in _GRID_CENTERS)
+    jobs.append(("compact", 0.0))
+    worker_count = wav_worker_count(len(jobs), workers)
+    if worker_count == 1:
+        folded = [_run_grid_job(rows, kind, value) for kind, value in jobs]
+    else:
+        context = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(max_workers=worker_count, mp_context=context) as executor:
+            futures = [executor.submit(_run_grid_job, rows, kind, value) for kind, value in jobs]
+            folded = [future.result() for future in futures]
+    percentiles: dict[str, dict] = {}
+    centers: dict[str, dict] = {}
+    compact: dict | None = None
+    for (kind, value), predictions in zip(jobs, folded):
+        counts = _grid_counts(predictions, truth)
+        if kind == "percentile":
+            percentiles[str(int(value))] = counts
+        elif kind == "centers":
+            centers[str(int(value))] = counts
+        elif kind == "compact":
+            compact = counts
+        else:
+            unexpected: Never = kind
+            raise AssertionError(unexpected)
+    if compact is None:
+        raise AssertionError("compact vector missing from diagnostic grid")
     compact["label"] = "diagnostic"
     compact["features"] = list(COMPACT_AUDIO_FEATURES)
     return _scrub_nonfinite(

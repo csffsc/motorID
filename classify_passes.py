@@ -12,7 +12,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from motorid_features.build import build
+from motorid_features.build import build, configured_worker_count
 from motorid_features.classify import (
     DEFAULT_ACQUISITION_CUTOFF,
     evaluate_rows,
@@ -39,6 +39,7 @@ def run(
     reuse: bool = False,
     fetch=None,
     acquisition_cutoff: datetime | None = None,
+    workers: int | None = None,
 ) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     progress = Progress()
@@ -49,11 +50,20 @@ def run(
         progress.update("reading pass table", 1, 1, f"{len(rows)} passes")
         rebuilt = False
     else:
-        build(db, out, fetch=fetch, wav_dir=wav_dir if wav_dir.is_dir() else None, progress=progress)
+        build(
+            db,
+            out,
+            fetch=fetch,
+            wav_dir=wav_dir if wav_dir.is_dir() else None,
+            workers=workers,
+            progress=progress,
+        )
         rows = load_passes(passes_path)
         rebuilt = True
 
-    progress.update("scoring", 0, 1, "engine family")
+    score_workers = configured_worker_count(workers)
+    score_title = "scoring" if score_workers == 1 else f"scoring  {score_workers} workers"
+    progress.update(score_title, 0, 1, "engine family")
 
     prediction_path = out / "predictions.jsonl"
     wrote_predictions = False
@@ -70,8 +80,13 @@ def run(
         if acquisition_cutoff is None
         else normalize_acquisition_cutoff(acquisition_cutoff)
     )
-    record = evaluate_rows(rows, prediction_writer=write_predictions, acquisition_cutoff=cutoff)
-    progress.update("scoring", 1, 1, str(record.get("result") or ""))
+    record = evaluate_rows(
+        rows,
+        prediction_writer=write_predictions,
+        acquisition_cutoff=cutoff,
+        workers=workers,
+    )
+    progress.update(score_title, 1, 1, str(record.get("result") or ""))
     progress.close()
     record["predictions_path"] = str(prediction_path) if wrote_predictions else None
     record["database"] = str(db)
@@ -100,6 +115,12 @@ def main() -> None:
         default=DEFAULT_ACQUISITION_CUTOFF.isoformat(timespec="seconds"),
         help="UTC acquisition cutoff. Z or an explicit offset; the exact cutoff is post-cutoff.",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Worker count for wav measurement, label lookup, and scoring. Default leaves one core free.",
+    )
     args = parser.parse_args()
     try:
         cutoff = parse_acquisition_cutoff(args.acquisition_cutoff)
@@ -107,7 +128,14 @@ def main() -> None:
         parser.error(str(exc))
     if not args.db.is_file():
         raise SystemExit(f"database not found: {args.db}")
-    record = run(args.db, args.wav_dir, args.out, reuse=args.reuse, acquisition_cutoff=cutoff)
+    record = run(
+        args.db,
+        args.wav_dir,
+        args.out,
+        reuse=args.reuse,
+        acquisition_cutoff=cutoff,
+        workers=args.workers,
+    )
     print(record["result"])
     if record.get("reason"):
         print(record["reason"])
