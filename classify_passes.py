@@ -43,61 +43,63 @@ def run(
 ) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     progress = Progress()
-    passes_path = out / "passes.sqlite"
-    if reuse and passes_path.is_file():
-        progress.update("reading pass table", 0, 1, passes_path.name)
-        rows = load_passes(passes_path)
-        progress.update("reading pass table", 1, 1, f"{len(rows)} passes")
-        rebuilt = False
-    else:
-        build(
-            db,
-            out,
-            fetch=fetch,
-            wav_dir=wav_dir if wav_dir.is_dir() else None,
+    try:
+        passes_path = out / "passes.sqlite"
+        if reuse and passes_path.is_file():
+            progress.update("reading pass table", 0, 1, passes_path.name)
+            rows = load_passes(passes_path)
+            progress.update("reading pass table", 1, 1, f"{len(rows)} passes")
+            rebuilt = False
+        else:
+            build(
+                db,
+                out,
+                fetch=fetch,
+                wav_dir=wav_dir if wav_dir.is_dir() else None,
+                workers=workers,
+                progress=progress,
+            )
+            rows = load_passes(passes_path)
+            rebuilt = True
+
+        score_workers = configured_worker_count(workers)
+        score_title = "scoring" if score_workers == 1 else f"scoring  {score_workers} workers"
+        progress.update(score_title, 0, 1, "engine family")
+
+        prediction_path = out / "predictions.jsonl"
+        wrote_predictions = False
+
+        def write_predictions(predictions: list[dict]) -> None:
+            nonlocal wrote_predictions
+            with prediction_path.open("w") as handle:
+                for prediction in predictions:
+                    handle.write(json.dumps(prediction) + "\n")
+            wrote_predictions = True
+
+        cutoff = (
+            DEFAULT_ACQUISITION_CUTOFF
+            if acquisition_cutoff is None
+            else normalize_acquisition_cutoff(acquisition_cutoff)
+        )
+        record = evaluate_rows(
+            rows,
+            prediction_writer=write_predictions,
+            acquisition_cutoff=cutoff,
             workers=workers,
-            progress=progress,
         )
-        rows = load_passes(passes_path)
-        rebuilt = True
-
-    score_workers = configured_worker_count(workers)
-    score_title = "scoring" if score_workers == 1 else f"scoring  {score_workers} workers"
-    progress.update(score_title, 0, 1, "engine family")
-
-    prediction_path = out / "predictions.jsonl"
-    wrote_predictions = False
-
-    def write_predictions(predictions: list[dict]) -> None:
-        nonlocal wrote_predictions
-        with prediction_path.open("w") as handle:
-            for prediction in predictions:
-                handle.write(json.dumps(prediction) + "\n")
-        wrote_predictions = True
-
-    cutoff = (
-        DEFAULT_ACQUISITION_CUTOFF
-        if acquisition_cutoff is None
-        else normalize_acquisition_cutoff(acquisition_cutoff)
-    )
-    record = evaluate_rows(
-        rows,
-        prediction_writer=write_predictions,
-        acquisition_cutoff=cutoff,
-        workers=workers,
-    )
-    progress.update(score_title, 1, 1, str(record.get("result") or ""))
-    progress.close()
-    record["predictions_path"] = str(prediction_path) if wrote_predictions else None
-    record["database"] = str(db)
-    record["wav_dir"] = str(wav_dir)
-    record["pass_table"] = "reused" if not rebuilt else "rebuilt"
-    if record["wavs_opened"] == 0:
-        record["data_note"] = (
-            "No wav files were opened. Motor features were not measured. The result is no score."
-        )
-    write_run_log(out, record)
-    return record
+        progress.update(score_title, 1, 1, str(record.get("result") or ""))
+        record["predictions_path"] = str(prediction_path) if wrote_predictions else None
+        record["database"] = str(db)
+        record["wav_dir"] = str(wav_dir)
+        record["pass_table"] = "reused" if not rebuilt else "rebuilt"
+        if record["wavs_opened"] == 0:
+            record["data_note"] = (
+                "No wav files were opened. Motor features were not measured. The result is no score."
+            )
+        write_run_log(out, record)
+        return record
+    finally:
+        progress.close()
 
 
 def main() -> None:

@@ -16,6 +16,7 @@ from typing import Literal, Never
 import numpy as np
 
 from motorid_features.build import wav_worker_count
+from motorid_features.executors import shutdown_executor
 from motorid_features.constants import TRAIN_HANDFUL
 from motorid_features.telemetry import parse_time, wav_start_utc
 
@@ -713,7 +714,9 @@ def leave_one_hex_out(
     else:
         batches = _split_batches(eligible, worker_count)
         context = multiprocessing.get_context("spawn")
-        with ProcessPoolExecutor(max_workers=worker_count, mp_context=context) as executor:
+        executor = ProcessPoolExecutor(max_workers=worker_count, mp_context=context)
+        failed = False
+        try:
             futures = [
                 executor.submit(
                     _score_hex_batch,
@@ -728,6 +731,11 @@ def leave_one_hex_out(
                 for batch in batches
             ]
             predictions = [item for future in futures for item in future.result()]
+        except Exception:
+            failed = True
+            raise
+        finally:
+            shutdown_executor(executor, failed=failed)
     if not predictions:
         return {"status": "not run", "reason": "no fold had a training side", "predictions": []}
     return {"status": "run", "predictions": predictions}
@@ -1802,9 +1810,16 @@ def _diagnostic_grid(rows: list[dict], workers: int | None = None) -> dict:
         folded = [_run_grid_job(rows, kind, value) for kind, value in jobs]
     else:
         context = multiprocessing.get_context("spawn")
-        with ProcessPoolExecutor(max_workers=worker_count, mp_context=context) as executor:
+        executor = ProcessPoolExecutor(max_workers=worker_count, mp_context=context)
+        failed = False
+        try:
             futures = [executor.submit(_run_grid_job, rows, kind, value) for kind, value in jobs]
             folded = [future.result() for future in futures]
+        except Exception:
+            failed = True
+            raise
+        finally:
+            shutdown_executor(executor, failed=failed)
     percentiles: dict[str, dict] = {}
     centers: dict[str, dict] = {}
     compact: dict | None = None

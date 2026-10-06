@@ -14,6 +14,7 @@ import numpy as np
 
 from motorid_features.audio import measure, read_wav
 from motorid_features.constants import AUDIO_COLUMNS, LABEL_COLUMNS, SBS_AGG_STATS
+from motorid_features.executors import shutdown_executor
 from motorid_features.labels import apply_lookups, unresolved_hexes
 from motorid_features.progress import Progress
 from motorid_features.report import render
@@ -314,13 +315,20 @@ def _measure_wavs(
             progress.update(title, done, len(jobs), Path(job[1]).name)
     else:
         context = multiprocessing.get_context("spawn")
-        with ProcessPoolExecutor(max_workers=worker_count, mp_context=context) as executor:
+        executor = ProcessPoolExecutor(max_workers=worker_count, mp_context=context)
+        failed = False
+        try:
             waiting = {executor.submit(measure_take_wav, job): job for job in jobs}
             done = 0
             for future in as_completed(waiting):
                 measured.append(future.result())
                 done += 1
                 progress.update(title, done, len(jobs), Path(waiting[future][1]).name)
+        except Exception:
+            failed = True
+            raise
+        finally:
+            shutdown_executor(executor, failed=failed)
     by_take = {take_id: (take_frames, features) for take_id, take_frames, features in measured}
     frames: list[dict] = []
     for row, job in pending:

@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from faa_registry import lookup as lookup_faa
 from faa_registry import resolve_faa_db_path
+from motorid_features.executors import shutdown_executor
 
 _AIRCRAFT_URL = (
     "https://raw.githubusercontent.com/vradarserver/standing-data/main/"
@@ -75,6 +76,8 @@ def fetch_text(url: str, timeout: float = 20.0) -> tuple[int, str]:
             return response.status, response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         return exc.code, ""
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return 0, ""
 
 
 def _active_model(rows: list[dict[str, str]], type_code: str) -> dict[str, str] | None:
@@ -439,7 +442,9 @@ def apply_lookups(
             )
             return hex_code.strip().upper()
 
-        with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        executor = ThreadPoolExecutor(max_workers=worker_count)
+        failed = False
+        try:
             waiting = [executor.submit(warm, hex_code) for hex_code in hexes]
             done = 0
             total = len(hexes)
@@ -448,6 +453,11 @@ def apply_lookups(
                 done += 1
                 if on_progress is not None:
                     on_progress(done, total, hex_code)
+        except Exception:
+            failed = True
+            raise
+        finally:
+            shutdown_executor(executor, failed=failed)
         _stamp_lookups(rows, fetch, cache, statuses, reported, parsed, faa_cache)
         return
 

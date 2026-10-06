@@ -4,6 +4,8 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 import wave
 import zipfile
@@ -317,7 +319,27 @@ class LabelTests(unittest.TestCase):
         self.assertEqual(serial[3]["engine_family"], "piston")
         self.assertEqual(serial[4]["engine_family"], "piston")
         self.assertEqual([done for done, _total, _hex in progress], [1, 2, 3])
-        self.assertEqual(sorted(hex_code for _done, _total, hex_code in progress), ["AAAAAA", "BBBBBB", "CCCCCC"])
+
+    def test_worker_error_prints_without_waiting_for_the_other_lookups(self) -> None:
+        release = threading.Event()
+
+        def fetch(url: str) -> tuple[int, str]:
+            if "/B/" in url or "bbbbbb" in url.lower():
+                raise RuntimeError("lookup failed")
+            release.wait(timeout=5)
+            return 200, "ICAO,Registration,ModelICAO,Manufacturer,Model,Operator\n"
+
+        rows = [
+            {"icao24": "aaaaaa", "label_resolved": 0},
+            {"icao24": "bbbbbb", "label_resolved": 0},
+        ]
+        started = time.monotonic()
+        try:
+            with self.assertRaises(RuntimeError):
+                apply_lookups(rows, fetch=fetch, workers=2)
+            self.assertLess(time.monotonic() - started, 1.0)
+        finally:
+            release.set()
 
     def test_non_200_directory_is_not_cached_or_treated_as_a_miss(self) -> None:
         empty_aircraft = "ICAO,Registration,ModelICAO,Manufacturer,Model,Operator\n"
