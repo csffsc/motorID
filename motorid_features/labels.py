@@ -186,9 +186,67 @@ def _directory_miss_error(
     return "hex not in standing data or adsbdb"
 
 
-def _apply_faa_hit(result: dict[str, object], hex_code: str) -> bool:
+def _cached_rows(
+    url: str,
+    body: str | None,
+    parsed: dict[str, list[dict[str, str]]] | None,
+    lock: threading.Lock | None,
+) -> list[dict[str, str]]:
+    """Parse a downloaded CSV once. The stamp pass must not parse it again per take."""
+    if not body:
+        return []
+    if parsed is None:
+        return _rows(body)
+    if lock is None:
+        cached = parsed.get(url)
+        if cached is None:
+            cached = _rows(body)
+            parsed[url] = cached
+        return cached
+    with lock:
+        cached = parsed.get(url)
+    if cached is not None:
+        return cached
+    fresh = _rows(body)
+    with lock:
+        parsed.setdefault(url, fresh)
+        return parsed[url]
+
+
+def _faa_record(
+    hex_code: str,
+    faa_cache: dict[str, dict | None] | None,
+    lock: threading.Lock | None,
+) -> dict | None:
+    """Open the FAA index once per hex. The stamp pass repeats every take."""
+    key = hex_code.strip().upper()
+    if faa_cache is not None:
+        if lock is None:
+            if key in faa_cache:
+                return faa_cache[key]
+        else:
+            with lock:
+                if key in faa_cache:
+                    return faa_cache[key]
+    record = lookup_faa(resolve_faa_db_path(), key)
+    if faa_cache is None:
+        return record
+    if lock is None:
+        faa_cache[key] = record
+        return record
+    with lock:
+        faa_cache.setdefault(key, record)
+        return faa_cache[key]
+
+
+def _apply_faa_hit(
+    result: dict[str, object],
+    hex_code: str,
+    faa_cache: dict[str, dict | None] | None = None,
+    lock: threading.Lock | None = None,
+) -> bool:
     """Fill a directory miss from the local FAA index. A missing file or hex leaves the error."""
-    record = lookup_faa(resolve_faa_db_path(), hex_code)
+    record = _faa_record(hex_code, faa_cache, lock)
     if not record:
         return False
     family = _faa_engine_family(record.get("engine_type_code"))
@@ -240,6 +298,8 @@ def lookup_one(
     lock: threading.Lock | None = None,
     statuses: dict[str, int] | None = None,
     reported: set[str] | None = None,
+    parsed: dict[str, list[dict[str, str]]] | None = None,
+    faa_cache: dict[str, dict | None] | None = None,
 ) -> dict[str, object]:
     result: dict[str, object] = {
         "lookup_registration": None,
@@ -264,7 +324,9 @@ def lookup_one(
     shard = aircraft_shard(hex_code)
     shard_url = _AIRCRAFT_URL.format(shard=shard)
     shard_body, shard_status = _store_success(shard_url, fetch, cache, lock)
-    aircraft = _aircraft_row(_rows(shard_body), hex_code) if shard_body else None
+    aircraft = (
+        _aircraft_row(_cached_rows(shard_url, shard_body, parsed, lock), hex_code) if shard_body else None
+    )
     adsb_body: str | None = None
     adsb_status: int | None = None
     if aircraft is None:
@@ -287,7 +349,7 @@ def lookup_one(
             }
     if aircraft is None:
         result["lookup_error"] = _directory_miss_error(shard_body, shard_status, adsb_body, adsb_status)
-        _apply_faa_hit(result, hex_code)
+        _apply_faa_hit(result, hex_code, faa_cache, lock)
         return result
     type_code = (aircraft.get("ModelICAO") or "").strip()
     result["lookup_registration"] = (aircraft.get("Registration") or "").strip() or None
@@ -302,7 +364,7 @@ def lookup_one(
     model_url = _MODEL_URL.format(letter=letter)
     model_body, fetched_status = _store_fetch(model_url, fetch, cache, statuses, lock)
     _note_model_http_error(model_url, fetched_status, statuses, reported, result)
-    model = _active_model(_rows(model_body), type_code) if model_body else None
+    model = _active_model(_cached_rows(model_url, model_body, parsed, lock), type_code) if model_body else None
     if model is None:
         if result["lookup_error"] is None:
             result["lookup_error"] = f"type {type_code} not in model table"
@@ -327,6 +389,8 @@ def _stamp_lookups(
     cache: dict[str, str],
     statuses: dict[str, int],
     reported: set[str],
+    parsed: dict[str, list[dict[str, str]]],
+    faa_cache: dict[str, dict | None],
 ) -> None:
     for row in rows:
         found = lookup_one(
@@ -335,6 +399,8 @@ def _stamp_lookups(
             cache,
             statuses=statuses,
             reported=reported,
+            parsed=parsed,
+            faa_cache=faa_cache,
         )
         row.update(found)
 
@@ -354,13 +420,23 @@ def apply_lookups(
     cache: dict[str, str] = {}
     statuses: dict[str, int] = {}
     reported: set[str] = set()
+    parsed: dict[str, list[dict[str, str]]] = {}
+    faa_cache: dict[str, dict | None] = {}
     hexes = unresolved_hexes(rows)
     worker_count = 1 if not hexes or workers is None else max(1, min(int(workers), len(hexes)))
     if worker_count > 1:
         lock = threading.Lock()
 
         def warm(hex_code: str) -> str:
-            lookup_one(hex_code, fetch, cache, lock=lock, statuses=statuses)
+            lookup_one(
+                hex_code,
+                fetch,
+                cache,
+                lock=lock,
+                statuses=statuses,
+                parsed=parsed,
+                faa_cache=faa_cache,
+            )
             return hex_code.strip().upper()
 
         with ThreadPoolExecutor(max_workers=worker_count) as executor:
@@ -372,7 +448,7 @@ def apply_lookups(
                 done += 1
                 if on_progress is not None:
                     on_progress(done, total, hex_code)
-        _stamp_lookups(rows, fetch, cache, statuses, reported)
+        _stamp_lookups(rows, fetch, cache, statuses, reported, parsed, faa_cache)
         return
 
     total = len(rows)
@@ -383,6 +459,8 @@ def apply_lookups(
             cache,
             statuses=statuses,
             reported=reported,
+            parsed=parsed,
+            faa_cache=faa_cache,
         )
         row.update(found)
         if on_progress is not None:

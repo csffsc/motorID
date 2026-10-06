@@ -401,6 +401,29 @@ class LabelTests(unittest.TestCase):
         self.assertEqual(missing["label_resolved"], 0)
         self.assertIsNone(missing["engine_family"])
 
+    def test_duplicate_hexes_open_the_faa_index_once(self) -> None:
+        empty_aircraft = "ICAO,Registration,ModelICAO,Manufacturer,Model,Operator\n"
+        calls = {"n": 0}
+
+        def fetch(url: str) -> tuple[int, str]:
+            if "aircraft/schema-01" in url:
+                return 200, empty_aircraft
+            if "adsbdb.com" in url:
+                return 200, '{"response": {}}'
+            return 200, ""
+
+        def counting(db_path: str, icao24: str) -> dict[str, str] | None:
+            calls["n"] += 1
+            if icao24.lower() != "abc123":
+                return None
+            return {"engine_type_code": "1", "reg": "N1", "mfr": "Cessna", "model": "172"}
+
+        rows = [{"icao24": "abc123", "label_resolved": 0} for _ in range(20)]
+        with patch("motorid_features.labels.lookup_faa", counting):
+            apply_lookups(rows, fetch=fetch, workers=4)
+        self.assertEqual(calls["n"], 1)
+        self.assertTrue(all(row["engine_family"] == "piston" for row in rows))
+
 
 class BuildTests(unittest.TestCase):
     def test_end_to_end_keeps_nulls_and_blocks_training(self) -> None:
