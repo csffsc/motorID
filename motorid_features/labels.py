@@ -10,6 +10,9 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from faa_registry import lookup as lookup_faa
+from faa_registry import resolve_faa_db_path
+
 _AIRCRAFT_URL = (
     "https://raw.githubusercontent.com/vradarserver/standing-data/main/"
     "aircraft/schema-01/{shard}"
@@ -25,6 +28,18 @@ _ENGINE_FAMILY = {
     "P": "piston",
     "T": "turboprop",
 }
+# FAA ENGINE.TYPE codes mapped onto the letters engine_family already understands.
+_FAA_ENGINE_CODE = {
+    "1": "P",
+    "2": "T",
+    "3": "T",
+    "4": "J",
+    "5": "J",
+    "6": "J",
+    "7": "P",
+    "8": "P",
+    "11": "P",
+}
 
 
 def engine_family(engine_code: str | None, species_code: str | None) -> str | None:
@@ -32,6 +47,16 @@ def engine_family(engine_code: str | None, species_code: str | None) -> str | No
     if species in {"H", "G"}:
         return "helicopter"
     return _ENGINE_FAMILY.get((engine_code or "").strip().upper())
+
+
+def _faa_engine_family(engine_type_code: object) -> str | None:
+    text = str(engine_type_code or "").strip()
+    if text.isdigit():
+        text = str(int(text))
+    letter = _FAA_ENGINE_CODE.get(text)
+    if letter is None:
+        return None
+    return engine_family(letter, None)
 
 
 def aircraft_shard(icao24: str) -> str:
@@ -113,6 +138,75 @@ def _store_fetch(
         return stored, status
 
 
+def _store_success(
+    url: str,
+    fetch,
+    cache: dict[str, str],
+    lock: threading.Lock | None,
+) -> tuple[str | None, int | None]:
+    """Cache an HTTP 200 body. A non-200 response is not stored, so a later run retries.
+
+    A cache hit returns (body, None). A fresh 200 returns (body, 200).
+    A non-200 returns (None, status).
+    """
+    if lock is None:
+        if url in cache:
+            return cache[url], None
+        status, body = fetch(url)
+        if status == 200:
+            cache[url] = body
+            return body, status
+        return None, status
+    with lock:
+        if url in cache:
+            return cache[url], None
+    status, body = fetch(url)
+    if status != 200:
+        return None, status
+    with lock:
+        if url in cache:
+            return cache[url], None
+        cache[url] = body
+        return body, status
+
+
+def _directory_miss_error(
+    standing_body: str | None,
+    standing_status: int | None,
+    adsb_body: str | None,
+    adsb_status: int | None,
+) -> str:
+    """Confirmed misses use the directory text. A failed download keeps its HTTP status."""
+    if standing_body is not None and adsb_body is not None:
+        return "hex not in standing data or adsbdb"
+    if standing_body is None and standing_status is not None:
+        return f"standing data HTTP {standing_status}"
+    if adsb_body is None and adsb_status is not None:
+        return f"adsbdb HTTP {adsb_status}"
+    return "hex not in standing data or adsbdb"
+
+
+def _apply_faa_hit(result: dict[str, object], hex_code: str) -> bool:
+    """Fill a directory miss from the local FAA index. A missing file or hex leaves the error."""
+    record = lookup_faa(resolve_faa_db_path(), hex_code)
+    if not record:
+        return False
+    family = _faa_engine_family(record.get("engine_type_code"))
+    if family is None:
+        return False
+    registration = record.get("reg")
+    manufacturer = record.get("mfr")
+    model = record.get("model")
+    result["lookup_registration"] = registration or None
+    result["lookup_manufacturer"] = str(manufacturer).strip() if manufacturer else None
+    result["lookup_model"] = str(model).strip() if model else None
+    result["lookup_engine_code"] = record.get("engine_type_code")
+    result["engine_family"] = family
+    result["label_resolved"] = 1
+    result["lookup_error"] = None
+    return True
+
+
 def _note_model_http_error(
     url: str,
     fetched_status: int | None,
@@ -169,11 +263,13 @@ def lookup_one(
         return result
     shard = aircraft_shard(hex_code)
     shard_url = _AIRCRAFT_URL.format(shard=shard)
-    shard_body, _shard_status = _store_fetch(shard_url, fetch, cache, statuses, lock)
+    shard_body, shard_status = _store_success(shard_url, fetch, cache, lock)
     aircraft = _aircraft_row(_rows(shard_body), hex_code) if shard_body else None
+    adsb_body: str | None = None
+    adsb_status: int | None = None
     if aircraft is None:
         adsb_url = _ADSBDB_URL.format(icao=hex_code.lower())
-        adsb_body, _adsb_status = _store_fetch(adsb_url, fetch, cache, statuses, lock)
+        adsb_body, adsb_status = _store_success(adsb_url, fetch, cache, lock)
         aircraft_json: dict = {}
         if adsb_body:
             try:
@@ -190,7 +286,8 @@ def lookup_one(
                 "Operator": aircraft_json.get("registered_owner") or "",
             }
     if aircraft is None:
-        result["lookup_error"] = "hex not in standing data or adsbdb"
+        result["lookup_error"] = _directory_miss_error(shard_body, shard_status, adsb_body, adsb_status)
+        _apply_faa_hit(result, hex_code)
         return result
     type_code = (aircraft.get("ModelICAO") or "").strip()
     result["lookup_registration"] = (aircraft.get("Registration") or "").strip() or None

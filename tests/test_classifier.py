@@ -18,6 +18,7 @@ from motorid_features.progress import Progress
 from motorid_features.classify import (
     AUDIO_FEATURES,
     DEFAULT_ACQUISITION_CUTOFF,
+    HEADLINE_AUDIO_FEATURES,
     IDENTITY_FIELDS,
     TELEMETRY_FEATURES,
     apply_scale,
@@ -246,7 +247,42 @@ class PrototypeTests(unittest.TestCase):
         self.assertEqual(by_id[10]["predicted"], "jet")
         self.assertEqual(by_id[11]["predicted"], "unknown")
         self.assertGreater(by_id[11]["distance"], by_id[10]["distance"])
+        self.assertGreater(by_id[10]["second_distance"], by_id[10]["distance"] * 1.1)
         self.assertTrue(prediction_log_is_blind(predictions))
+
+    def test_close_runner_up_rejects_audio_and_leaves_telemetry(self) -> None:
+        day = date(2026, 9, 29)
+        train = []
+        for index, level in enumerate((0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 200.0), start=1):
+            train.append(
+                _row(index, "J1", "jet", day, index, _named_audio(band_20_200=level), (level, 1000.0, 100.0))
+            )
+        for index in range(11, 21):
+            train.append(
+                _row(
+                    index,
+                    "P1",
+                    "piston",
+                    day,
+                    index,
+                    _named_audio(band_20_200=100.0),
+                    (100.0, 1000.0, 100.0),
+                )
+            )
+        close = _row(30, "X1", "jet", day, 12, _named_audio(band_20_200=59.0), (59.0, 1000.0, 100.0))
+        far = _row(31, "X2", "jet", day, 13, _named_audio(band_20_200=20.0), (20.0, 1000.0, 100.0))
+        audio = {item["take_id"]: item for item in predict_split(train, [close, far], "audio", "unit")}
+        self.assertEqual(audio[30]["candidate"], "jet")
+        self.assertLessEqual(audio[30]["distance"], audio[30]["cutoff"] + 1e-8)
+        self.assertLessEqual(audio[30]["second_distance"], audio[30]["distance"] * 1.1 + 1e-8)
+        self.assertEqual(audio[30]["predicted"], "unknown")
+        self.assertEqual(audio[31]["predicted"], "jet")
+        self.assertGreater(audio[31]["second_distance"], audio[31]["distance"] * 1.1 + 1e-8)
+        telemetry = {item["take_id"]: item for item in predict_split(train, [close, far], "telemetry", "unit")}
+        self.assertEqual(telemetry[30]["candidate"], "jet")
+        self.assertLessEqual(telemetry[30]["second_distance"], telemetry[30]["distance"] * 1.1 + 1e-8)
+        self.assertEqual(telemetry[30]["predicted"], "jet")
+        self.assertEqual(telemetry[31]["predicted"], "jet")
 
     def test_tight_class_does_not_inherit_wide_radius(self) -> None:
         day = date(2026, 9, 23)
@@ -353,8 +389,10 @@ class PrototypeTests(unittest.TestCase):
         result = evaluate_rows(_two_families(audio_same=True))
         audio = result["splits"]["leave_one_hex_out"]["audio"]
         track = result["splits"]["leave_one_hex_out"]["telemetry"]
-        self.assertLess(audio["accepted_accuracy"], 1.0)
+        self.assertEqual(audio["rejection_rate"], 1.0)
+        self.assertIsNone(audio["accepted_accuracy"])
         self.assertEqual(track["accepted_accuracy"], 1.0)
+        self.assertEqual(track["rejection_rate"], 0.0)
         held = {item["held_out"]: item for item in result["open_set"]["leave_one_class"]}
         self.assertGreater(held["piston"]["wrong"], 0)
         self.assertEqual(held["piston"]["unknown"], 0)
@@ -1059,21 +1097,20 @@ class DebugOutputTests(unittest.TestCase):
         probe = [item for item in post_audio if item["take_id"] in (40, 41)]
         self.assertEqual(len(probe), 2)
         for prediction in probe:
-            self.assertEqual(prediction["predicted"], "jet")
+            self.assertEqual(prediction["predicted"], "unknown")
             self.assertEqual(prediction["candidate"], "jet")
             self.assertEqual(prediction["second_candidate"], "piston")
             self.assertAlmostEqual(prediction["margin"], prediction["second_distance"] - prediction["distance"])
             self.assertLessEqual(prediction["second_distance"], prediction["distance"] * 1.1 + 1e-8)
+            self.assertLessEqual(prediction["distance"], prediction["cutoff"] + 1e-8)
             for field in ("engine_family", "icao24", "hex", "reg", "registration", "callsign"):
                 self.assertNotIn(field, prediction)
         post = _post_scope(result)
         margins = post["debug"]["margins"]
-        self.assertGreaterEqual(margins["within_10_percent"], 2)
-        self.assertGreaterEqual(margins["accepted_wrong"], margins["within_10_percent"])
         self.assertIsNotNone(margins["median_margin"])
         audio_calls = post["debug"]["calls"]["leave_one_hex_out"]["audio"]
         self.assertGreaterEqual(audio_calls["confusion"]["piston"]["jet"], 2)
-        self.assertGreater(audio_calls["wrong"], 0)
+        self.assertGreaterEqual(audio_calls["unknown"], 2)
         accepted = post["debug"]["calls"]["open_set_accepted_as"]["leave_one_class"]
         self.assertTrue(any(item["accepted_as"] for item in accepted))
         text = render_run_markdown([result])
@@ -1141,7 +1178,23 @@ class DebugOutputTests(unittest.TestCase):
         self.assertEqual(headline["accepted_accuracy"], grid["centers"]["1"]["accepted_accuracy"])
         self.assertNotEqual(headline["right"], grid["centers"]["2"]["right"])
 
-    def test_compact_vector_does_not_replace_the_headline(self) -> None:
+    def test_headline_vector_drops_crest_and_full_vector_stays_diagnostic(self) -> None:
+        dropped = {
+            "band_200_1000",
+            "band_1k_4k",
+            "band_4k_8k",
+            "flatness",
+            "rolloff_hz",
+            "mod_hz",
+            "waveform_crest",
+        }
+        self.assertTrue(dropped.isdisjoint(HEADLINE_AUDIO_FEATURES))
+        self.assertEqual(
+            HEADLINE_AUDIO_FEATURES,
+            tuple(name for name in AUDIO_FEATURES if name not in dropped),
+        )
+        self.assertIn("waveform_crest", AUDIO_FEATURES)
+        self.assertEqual(len(AUDIO_FEATURES), 19)
         jet = _named_audio(
             band_20_200=0.2,
             band_200_1000=0.2,
@@ -1170,17 +1223,14 @@ class DebugOutputTests(unittest.TestCase):
         self.assertTrue(prediction_log_is_blind(saved))
         post = _post_scope(result)
         headline = post["splits"]["leave_one_hex_out"]["audio"]
-        self.assertEqual(headline["accepted_accuracy"], 1.0)
-        compact = post["diagnostic_grid"]["compact_vector"]
-        self.assertEqual(compact["label"], "diagnostic")
-        self.assertNotIn("rolloff_hz", compact["features"])
-        self.assertNotIn("flatness", compact["features"])
-        self.assertNotIn("mod_hz", compact["features"])
-        self.assertNotIn("band_200_1000", compact["features"])
-        for name in ("centroid_hz", "band_20_200", "mod_prominence", "harmonic_hz", "band_flux", "waveform_crest"):
-            self.assertIn(name, compact["features"])
-        self.assertLess(compact["accepted_accuracy"], headline["accepted_accuracy"])
-        self.assertEqual(result["splits"]["leave_one_hex_out"]["audio"]["accepted_accuracy"], 1.0)
+        self.assertNotEqual(headline["accepted_accuracy"], 1.0)
+        full = post["diagnostic_grid"]["full_vector"]
+        self.assertEqual(full["label"], "diagnostic")
+        self.assertEqual(full["features"], list(AUDIO_FEATURES))
+        self.assertIn("waveform_crest", full["features"])
+        self.assertIn("band_200_1000", full["features"])
+        self.assertEqual(full["accepted_accuracy"], 1.0)
+        self.assertIn("full vector", render_run_markdown([result]))
 
 
 class ProgressTests(unittest.TestCase):

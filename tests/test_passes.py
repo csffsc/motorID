@@ -1,15 +1,19 @@
 """Tests for pass geometry, motor measurements, labels, and the training gate."""
 
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
 import wave
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
+from faa_registry import build as build_faa_index
 from motorid_features.audio import measure, read_wav
 from motorid_features.build import build
 from motorid_features.labels import apply_lookups, engine_family, lookup_one
@@ -314,6 +318,88 @@ class LabelTests(unittest.TestCase):
         self.assertEqual(serial[4]["engine_family"], "piston")
         self.assertEqual([done for done, _total, _hex in progress], [1, 2, 3])
         self.assertEqual(sorted(hex_code for _done, _total, hex_code in progress), ["AAAAAA", "BBBBBB", "CCCCCC"])
+
+    def test_non_200_directory_is_not_cached_or_treated_as_a_miss(self) -> None:
+        empty_aircraft = "ICAO,Registration,ModelICAO,Manufacturer,Model,Operator\n"
+        calls: list[str] = []
+
+        def fetch(url: str) -> tuple[int, str]:
+            calls.append(url)
+            if "aircraft/schema-01" in url:
+                return 503, ""
+            if "adsbdb.com" in url:
+                return 200, '{"response": {}}'
+            return 200, ""
+
+        cache: dict[str, str] = {}
+        found = lookup_one("abc123", fetch, cache)
+        self.assertEqual(found["lookup_error"], "standing data HTTP 503")
+        self.assertNotEqual(found["lookup_error"], "hex not in standing data or adsbdb")
+        self.assertEqual(found["label_resolved"], 0)
+        self.assertFalse(any("aircraft/schema-01" in url for url in cache))
+        standing_calls = [url for url in calls if "aircraft/schema-01" in url]
+        lookup_one("abc123", fetch, cache)
+        standing_again = [url for url in calls if "aircraft/schema-01" in url]
+        self.assertGreater(len(standing_again), len(standing_calls))
+
+        adsb_calls: list[str] = []
+
+        def fetch_adsb(url: str) -> tuple[int, str]:
+            adsb_calls.append(url)
+            if "aircraft/schema-01" in url:
+                return 200, empty_aircraft
+            if "adsbdb.com" in url:
+                return 502, ""
+            return 200, ""
+
+        adsb_cache: dict[str, str] = {}
+        missed = lookup_one("abc123", fetch_adsb, adsb_cache)
+        self.assertEqual(missed["lookup_error"], "adsbdb HTTP 502")
+        self.assertNotEqual(missed["lookup_error"], "hex not in standing data or adsbdb")
+        self.assertFalse(any("adsbdb.com" in url for url in adsb_cache))
+        before = len([url for url in adsb_calls if "adsbdb.com" in url])
+        lookup_one("abc123", fetch_adsb, adsb_cache)
+        after = len([url for url in adsb_calls if "adsbdb.com" in url])
+        self.assertGreater(after, before)
+
+        def fetch_miss(url: str) -> tuple[int, str]:
+            if "aircraft/schema-01" in url:
+                return 200, empty_aircraft
+            if "adsbdb.com" in url:
+                return 200, '{"response": {}}'
+            return 200, ""
+
+        confirmed = lookup_one("ffffff", fetch_miss, {})
+        self.assertEqual(confirmed["lookup_error"], "hex not in standing data or adsbdb")
+        self.assertEqual(confirmed["label_resolved"], 0)
+
+    def test_faa_piston_code_fills_engine_family_when_directories_miss(self) -> None:
+        empty_aircraft = "ICAO,Registration,ModelICAO,Manufacturer,Model,Operator\n"
+
+        def fetch(url: str) -> tuple[int, str]:
+            if "aircraft/schema-01" in url:
+                return 200, empty_aircraft
+            if "adsbdb.com" in url:
+                return 200, '{"response": {}}'
+            return 200, ""
+
+        with tempfile.TemporaryDirectory() as folder:
+            zip_path = os.path.join(folder, "ReleasableAircraft.zip")
+            db_path = os.path.join(folder, "faa_registry.sqlite")
+            fixture = Path(__file__).resolve().parent / "fixtures" / "faa"
+            with zipfile.ZipFile(zip_path, "w") as archive:
+                for name in ("MASTER.txt", "ACFTREF.txt", "ENGINE.txt"):
+                    archive.write(fixture / name, arcname=f"database/{name}")
+            build_faa_index(zip_path, db_path)
+            with patch.dict(os.environ, {"MOTORID_FAA_DB": db_path}):
+                found = lookup_one("abc123", fetch, {})
+                missing = lookup_one("ffffff", fetch, {})
+        self.assertEqual(found["engine_family"], "piston")
+        self.assertEqual(found["label_resolved"], 1)
+        self.assertIsNone(found["lookup_error"])
+        self.assertEqual(missing["lookup_error"], "hex not in standing data or adsbdb")
+        self.assertEqual(missing["label_resolved"], 0)
+        self.assertIsNone(missing["engine_family"])
 
 
 class BuildTests(unittest.TestCase):

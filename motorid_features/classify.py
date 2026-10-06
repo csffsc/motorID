@@ -63,7 +63,7 @@ AUDIO_FEATURES = (
     "spectral_flux",
     "waveform_crest",
 )
-# Diagnostic only. Drops rolloff, full-band flatness, the upper band shares, and mod_hz.
+# Drops rolloff, full-band flatness, the upper band shares, and mod_hz.
 COMPACT_AUDIO_FEATURES = tuple(
     name
     for name in AUDIO_FEATURES
@@ -77,6 +77,8 @@ COMPACT_AUDIO_FEATURES = tuple(
         "mod_hz",
     }
 )
+# Printed audio score. Compact, and waveform crest is dropped as well.
+HEADLINE_AUDIO_FEATURES = tuple(name for name in COMPACT_AUDIO_FEATURES if name != "waveform_crest")
 _GRID_PERCENTILES = (90.0, 95.0, 99.0)
 _GRID_CENTERS = (1, 2, 3, 4)
 _RUNNER_UP_RATIO = 1.1
@@ -413,7 +415,7 @@ def _vector(row: dict, model: ModelName, features: tuple[str, ...] | None = None
     if features is not None:
         names = features
     elif model == "audio":
-        names = AUDIO_FEATURES
+        names = HEADLINE_AUDIO_FEATURES
     elif model == "telemetry":
         names = TELEMETRY_FEATURES
     else:
@@ -532,12 +534,15 @@ def predict_split(
     percentile: float = REJECT_PERCENTILE,
     n_centers: int = 1,
     features: tuple[str, ...] | None = None,
+    reject_close_runner_up: bool = True,
 ) -> list[dict]:
     """Nearest class center in training z-score space, or unknown past that class's cutoff.
 
     Each family keeps its own training-distance percentile. A wide family does
     not lend its radius to a tighter one. The nearest center is the candidate,
     including when the call is unknown. The next center is stored beside it.
+    Audio calls that land inside the radius still become unknown when the
+    runner-up is within 10 percent of the nearest distance. Telemetry does not.
     """
     train_vectors: list[list[float]] = []
     train_labels: list[str] = []
@@ -593,6 +598,14 @@ def predict_split(
                 second_candidate = order[second]
                 second_distance = float(row_distances[second])
                 margin = second_distance - distance
+            if (
+                model == "audio"
+                and reject_close_runner_up
+                and predicted != "unknown"
+                and second_distance is not None
+                and second_distance <= distance * _RUNNER_UP_RATIO + _DISTANCE_EPSILON
+            ):
+                predicted = "unknown"
             predictions.append(
                 _prediction(
                     row,
@@ -651,6 +664,7 @@ def _score_hex_batch(
     percentile: float,
     n_centers: int,
     features: tuple[str, ...] | None,
+    reject_close_runner_up: bool,
 ) -> list[dict]:
     """Score one contiguous slice of eligible hexes. The training side is every other hex."""
     grouped = _group_hex(rows)
@@ -668,6 +682,7 @@ def _score_hex_batch(
                 percentile=percentile,
                 n_centers=n_centers,
                 features=features,
+                reject_close_runner_up=reject_close_runner_up,
             )
         )
     return predictions
@@ -681,6 +696,7 @@ def leave_one_hex_out(
     n_centers: int = 1,
     features: tuple[str, ...] | None = None,
     workers: int | None = None,
+    reject_close_runner_up: bool = True,
 ) -> dict:
     eligible = _eligible_hexes(rows)
     if not eligible:
@@ -691,13 +707,24 @@ def leave_one_hex_out(
         }
     worker_count = wav_worker_count(len(eligible), workers)
     if worker_count == 1:
-        predictions = _score_hex_batch(rows, eligible, model, percentile, n_centers, features)
+        predictions = _score_hex_batch(
+            rows, eligible, model, percentile, n_centers, features, reject_close_runner_up
+        )
     else:
         batches = _split_batches(eligible, worker_count)
         context = multiprocessing.get_context("spawn")
         with ProcessPoolExecutor(max_workers=worker_count, mp_context=context) as executor:
             futures = [
-                executor.submit(_score_hex_batch, rows, batch, model, percentile, n_centers, features)
+                executor.submit(
+                    _score_hex_batch,
+                    rows,
+                    batch,
+                    model,
+                    percentile,
+                    n_centers,
+                    features,
+                    reject_close_runner_up,
+                )
                 for batch in batches
             ]
             predictions = [item for future in futures for item in future.result()]
@@ -1739,7 +1766,7 @@ def _grid_counts(predictions: list[dict], truth: dict[int, str | None]) -> dict:
     }
 
 
-_GridKind = Literal["percentile", "centers", "compact"]
+_GridKind = Literal["percentile", "centers", "compact", "full"]
 
 
 def _run_grid_job(rows: list[dict], kind: _GridKind, value: float) -> list[dict]:
@@ -1750,6 +1777,14 @@ def _run_grid_job(rows: list[dict], kind: _GridKind, value: float) -> list[dict]
         fold = leave_one_hex_out(rows, "audio", n_centers=int(value), workers=1)
     elif kind == "compact":
         fold = leave_one_hex_out(rows, "audio", features=COMPACT_AUDIO_FEATURES, workers=1)
+    elif kind == "full":
+        fold = leave_one_hex_out(
+            rows,
+            "audio",
+            features=AUDIO_FEATURES,
+            reject_close_runner_up=False,
+            workers=1,
+        )
     else:
         unexpected: Never = kind
         raise AssertionError(unexpected)
@@ -1761,6 +1796,7 @@ def _diagnostic_grid(rows: list[dict], workers: int | None = None) -> dict:
     jobs: list[tuple[_GridKind, float]] = [("percentile", percentile) for percentile in _GRID_PERCENTILES]
     jobs.extend(("centers", float(count)) for count in _GRID_CENTERS)
     jobs.append(("compact", 0.0))
+    jobs.append(("full", 0.0))
     worker_count = wav_worker_count(len(jobs), workers)
     if worker_count == 1:
         folded = [_run_grid_job(rows, kind, value) for kind, value in jobs]
@@ -1772,6 +1808,7 @@ def _diagnostic_grid(rows: list[dict], workers: int | None = None) -> dict:
     percentiles: dict[str, dict] = {}
     centers: dict[str, dict] = {}
     compact: dict | None = None
+    full: dict | None = None
     for (kind, value), predictions in zip(jobs, folded):
         counts = _grid_counts(predictions, truth)
         if kind == "percentile":
@@ -1780,19 +1817,26 @@ def _diagnostic_grid(rows: list[dict], workers: int | None = None) -> dict:
             centers[str(int(value))] = counts
         elif kind == "compact":
             compact = counts
+        elif kind == "full":
+            full = counts
         else:
             unexpected: Never = kind
             raise AssertionError(unexpected)
     if compact is None:
         raise AssertionError("compact vector missing from diagnostic grid")
+    if full is None:
+        raise AssertionError("full vector missing from diagnostic grid")
     compact["label"] = "diagnostic"
     compact["features"] = list(COMPACT_AUDIO_FEATURES)
+    full["label"] = "diagnostic"
+    full["features"] = list(AUDIO_FEATURES)
     return _scrub_nonfinite(
         {
             "label": "diagnostic",
             "percentiles": percentiles,
             "centers": centers,
             "compact_vector": compact,
+            "full_vector": full,
         }
     )
 
@@ -1910,6 +1954,9 @@ def _append_prediction_debug(lines: list[str], scope: dict) -> None:
     compact = grid.get("compact_vector")
     if isinstance(compact, dict):
         lines.append(_grid_line("compact vector", compact))
+    full = grid.get("full_vector")
+    if isinstance(full, dict):
+        lines.append(_grid_line("full vector", full))
     lines.append("")
 
 
