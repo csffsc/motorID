@@ -327,3 +327,22 @@ class ReadsbMergeTests(unittest.TestCase):
             self.assertIn("--net-sbs-port 30003", written)
             self.assertNotIn("uat_in", written)
             self.assertNotEqual(written, before)
+
+    def test_show_readsb_write_reports_a_root_owned_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "readsb")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(READSB_BEFORE)
+            os.chmod(path, 0o444)
+            out = StringIO()
+            code = flycatcher.main(
+                ["show-readsb", "--file", path, "--write"],
+                stdout=out,
+            )
+            self.assertEqual(code, 1)
+            text = out.getvalue()
+            self.assertIn("Permission denied", text)
+            self.assertIn("sudo", text)
+            self.assertIn("--device fly1090", text)
+            with open(path, encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), READSB_BEFORE)

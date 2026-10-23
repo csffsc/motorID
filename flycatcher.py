@@ -327,8 +327,17 @@ def _show_readsb(rest: list[str], stdout: TextIO) -> int:
         if path is None:
             stdout.write("show-readsb --write needs --file\n")
             return 2
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(merged)
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(merged)
+        except PermissionError:
+            stdout.write(
+                f"cannot write {path}: Permission denied. The file was not changed.\n"
+                "Rerun with the same privileges that restart readsb:\n"
+                f"sudo .venv/bin/python -m flycatcher show-readsb --file {path} --write\n"
+            )
+            stdout.write(merged)
+            return 1
     stdout.write(merged)
     return 0
 

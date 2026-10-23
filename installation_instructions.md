@@ -196,10 +196,10 @@ readsb owns serial `fly1090` and publishes SBS on `127.0.0.1:30003`. The geofenc
 
 ```bash
 .venv/bin/python -m flycatcher show-readsb --file /etc/default/readsb
-.venv/bin/python -m flycatcher show-readsb --file /etc/default/readsb --write
+sudo .venv/bin/python -m flycatcher show-readsb --file /etc/default/readsb --write
 ```
 
-`--write` is the step that changes the file. Restart readsb with the same `systemctl` form that owns it, copy the geofence unit, then:
+`--write` is the step that changes the file. `/etc/default/readsb` is owned by root, so the write needs `sudo`. A GitHub password will not update this checkout: `git pull` over HTTPS needs an SSH key or a personal access token, not the account password. Restart readsb with the same `systemctl` form that owns it, copy the geofence unit, then:
 
 ```bash
 cp deploy/user/motorid-geofence.service ~/.config/systemd/user/
