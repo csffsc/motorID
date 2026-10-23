@@ -9,6 +9,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UNIT_DIR = os.path.join(ROOT, "deploy", "user")
 GEOFENCE = "motorid-geofence.service"
 REVIEW = "motorid-review-api.service"
+DUMP978 = "motorid-dump978.service"
 WORKDIR = "%h/Code/motorID"
 PYTHON = "%h/Code/motorID/.venv/bin/python"
 
@@ -42,9 +43,27 @@ def load_unit(name):
 
 
 class SystemdUnitTests(unittest.TestCase):
-    def test_only_the_two_long_running_programs_are_services(self):
+    def test_only_the_long_running_programs_are_services(self):
         names = sorted(os.listdir(UNIT_DIR))
-        self.assertEqual(names, [GEOFENCE, REVIEW])
+        self.assertEqual(names, [DUMP978, GEOFENCE, REVIEW])
+
+    def test_dump978_unit_binds_fly978_on_loopback(self):
+        unit = load_unit(DUMP978)
+        service = unit["Service"]
+        start = " ".join(service["ExecStart"])
+        pre = " ".join(service["ExecStartPre"])
+        self.assertIn("dump978-fa", start)
+        self.assertIn("driver=rtlsdr,serial=fly978", start)
+        self.assertIn("127.0.0.1:30978", start)
+        self.assertIn("require-fly978", pre)
+        self.assertEqual(service["Restart"], ["on-failure"])
+        self.assertEqual(unit["Install"]["WantedBy"], ["default.target"])
+        blob = read_unit(DUMP978)
+        self.assertNotIn("00000001", blob)
+        self.assertNotIn("raw_in", blob)
+        self.assertNotIn("0.0.0.0", blob)
+        self.assertNotIn("rtl_adsb", blob)
+        self.assertNotIn("sudo", blob)
 
     def test_geofence_unit_records_from_usb_in_the_pi_checkout(self):
         unit = load_unit(GEOFENCE)

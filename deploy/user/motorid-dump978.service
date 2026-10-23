@@ -1,0 +1,15 @@
+[Unit]
+Description=motorID dump978 UAT receiver
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Code/motorID
+ExecStartPre=%h/Code/motorID/.venv/bin/python -m flycatcher require-fly978
+ExecStart=/usr/bin/dump978-fa --sdr driver=rtlsdr,serial=fly978 --raw-port 127.0.0.1:30978
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

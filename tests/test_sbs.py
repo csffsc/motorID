@@ -33,6 +33,16 @@ class ParseSbsTests(unittest.TestCase):
         self.assertEqual(parsed["icao24"], "ac90a8")
         self.assertTrue(parsed["addr_non_icao"])
 
+    def test_merged_position_parses_and_uat_text_does_not(self):
+        parsed = parse_sbs(msg3())
+        self.assertEqual(parsed["msg_type"], "3")
+        self.assertEqual(parsed["icao24"], "ac90a8")
+        self.assertEqual(parsed["lat"], "42.5014")
+        self.assertEqual(parsed["lon"], "-71.3571")
+        self.assertIsNone(parse_sbs("+8d4e2010aabbcc;"))
+        self.assertIsNone(parse_sbs("-00a1b2c3d4e5;"))
+        self.assertIsNone(parse_sbs('{"type":"FIS-B","product":"METAR"}'))
+
 
 class SbsRingTests(unittest.TestCase):
     def test_dump_clears_and_keeps_order(self):

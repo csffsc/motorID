@@ -147,7 +147,7 @@ The Filtered flights checkbox draws the current filtered list as fitted lines. C
 
 ## systemd user services
 
-On the Pi, two user units for `sdr` keep the long-running programs up. `motorid-geofence.service` runs `geofence.py`. `motorid-review-api.service` runs `review_api.py`. `faa_registry build` stays a command, and so does `stc_records`. There is no separate adsbdb service.
+On the Pi, user units for `sdr` keep the long-running programs up. `motorid-geofence.service` runs `geofence.py`. `motorid-review-api.service` runs `review_api.py`. `motorid-dump978.service` runs `dump978-fa` on serial `fly978`. `faa_registry build` stays a command, and so does `stc_records`. There is no separate adsbdb service.
 
 Working directory is `~/Code/motorID`. The interpreter is `.venv/bin/python`. The geofence unit sets `MOTORID_AUDIO_DEVICE=USB` and does not set `MOTORID_RECORD`. Create the venv in that checkout before enabling the units. The review API keeps its default bind, `127.0.0.1:8765`. From a Mac, use the SSH forward in the visual console section.
 
@@ -159,6 +159,8 @@ cp deploy/user/motorid-geofence.service deploy/user/motorid-review-api.service ~
 systemctl --user daemon-reload
 sudo loginctl enable-linger sdr
 systemctl --user enable --now motorid-geofence.service motorid-review-api.service
+cp deploy/user/motorid-dump978.service ~/.config/systemd/user/
+systemctl --user enable --now motorid-dump978.service
 ```
 
 Linger keeps the user manager running after logout, so the units survive logout and start at boot. `systemctl --user` is the on/off switch.
@@ -170,6 +172,55 @@ systemctl --user start motorid-geofence.service motorid-review-api.service
 ```
 
 After a git pull that changes a unit, copy the files again and run `systemctl --user daemon-reload`, then restart the unit. Logs: `journalctl --user -u motorid-geofence.service -f`.
+
+## FlyCatcher
+
+The HAT is two filtered RTL-SDR tuners. `FlyCatcher_ADS_B` serial `fly1090` is 1090ES, the same Mode S frames readsb already turns into SBS on `127.0.0.1:30003`. `FlyCatcher_UAT` is 978 MHz UAT, which `rtl_adsb` does not decode. The Blog V4 stick is still plugged in and still has serial `00000001`, and the UAT tuner shipped with that same serial. Nothing in this repo selects `00000001`.
+
+`rtl_test -t` prints the three devices and then tries device 0. `usb_claim_interface error -6` means readsb already holds `fly1090`. That list is not a frame.
+
+Stop the geofence first so a dropped SBS socket does not restart it mid-probe. Stop readsb with whichever `systemctl` form already shows it active (`systemctl status readsb` or `systemctl --user status readsb`). motorID units stay `systemctl --user`.
+
+```bash
+cd /home/sdr/Code/motorID
+systemctl --user stop motorid-geofence.service
+.venv/bin/python -m flycatcher
+.venv/bin/python -m flycatcher capture-1090
+.venv/bin/python -m flycatcher write-uat-serial
+.venv/bin/python -m flycatcher capture-978
+```
+
+`python -m flycatcher` only prints those steps. `capture-1090` runs `timeout 15 rtl_adsb -d fly1090` and passes when a line starts with `*`. `write-uat-serial` runs `rtl_eeprom -d <index> -s fly978` only when that index's product is `FlyCatcher_UAT` and the serial is still `00000001`. `capture-978` runs `dump978-fa --sdr driver=rtlsdr,serial=fly978 --raw-stdout` and does not call `rtl_adsb`. If `fly978` is absent it exits without opening a tuner.
+
+`dump978-fa` comes from the distro package (`dump978-fa` and `soapysdr-module-rtlsdr`). The user unit listens on `127.0.0.1:30978` and will not start until sysfs shows product `FlyCatcher_UAT` with serial `fly978`.
+
+readsb keeps serial `fly1090` and gains one connector, `127.0.0.1,30978,uat_in`, with SBS still on `127.0.0.1:30003`. Merge the snippet in `deploy/readsb/flycatcher.conf` into the environment file that unit already uses:
+
+```bash
+.venv/bin/python -m flycatcher show-readsb --file /etc/default/readsb
+.venv/bin/python -m flycatcher show-readsb --file /etc/default/readsb --write
+```
+
+`--write` is the step that changes the file. Restart readsb with the same `systemctl` form that owns it, then:
+
+```bash
+systemctl --user start motorid-dump978.service
+systemctl --user start motorid-geofence.service motorid-review-api.service
+systemctl --user status motorid-dump978.service motorid-geofence.service motorid-review-api.service
+journalctl --user -u motorid-dump978.service -n 50
+```
+
+A 978-only aircraft inside the fence shows up as a normal take. The review API has no new route. FIS-B weather text is not SBS, so it does not open a take.
+
+To move the checkout onto this branch, stop both motorID units first:
+
+```bash
+systemctl --user stop motorid-geofence.service motorid-review-api.service
+cd /home/sdr/Code/motorID
+git fetch origin csffsc/flycatcher-978-6191
+git checkout csffsc/flycatcher-978-6191
+git pull --ff-only origin csffsc/flycatcher-978-6191
+```
 
 ## FAA registry
 
