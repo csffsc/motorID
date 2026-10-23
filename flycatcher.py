@@ -75,6 +75,7 @@ product {UAT_PRODUCT}.
    Runs rtl_eeprom -d <index> -s {UAT_SERIAL} only when that index's product
    is {UAT_PRODUCT} and its serial is still {FACTORY_SERIAL}.
    Serial {FACTORY_SERIAL} is also the Blog V4. The write refuses that product.
+   Reboot the Pi after a successful write. The HAT keeps the old serial until then.
 4. python -m flycatcher capture-978
    Runs dump978-fa --sdr driver=rtlsdr,serial={UAT_SERIAL} --raw-stdout
    rtl_adsb is not a 978 check. A missing {UAT_SERIAL} serial exits without
@@ -248,13 +249,21 @@ def _write_uat_serial(run: Runner, list_rtl: Callable[[], str], stdout: TextIO) 
     stdout.write(proc.stderr)
     if proc.returncode != 0:
         return proc.returncode or 1
-    if not fly978_present(parse_rtl_test(list_rtl())):
+    blob = f"{proc.stdout}\n{proc.stderr}"
+    if fly978_present(parse_rtl_test(list_rtl())):
+        stdout.write(f"{UAT_PRODUCT} serial is {UAT_SERIAL}.\n")
+        return 0
+    if "Configuration successfully written" in blob and "replug" in blob.lower():
         stdout.write(
-            f"rtl_eeprom returned 0 but {UAT_PRODUCT} does not show serial {UAT_SERIAL} yet.\n"
+            f"{UAT_PRODUCT} serial {UAT_SERIAL} is stored. "
+            "Reboot the Pi so the HAT enumerates it, then run capture-978. "
+            "Do not write the EEPROM again.\n"
         )
-        return 1
-    stdout.write(f"{UAT_PRODUCT} serial is {UAT_SERIAL}.\n")
-    return 0
+        return 0
+    stdout.write(
+        f"rtl_eeprom returned 0 but {UAT_PRODUCT} does not show serial {UAT_SERIAL} yet.\n"
+    )
+    return 1
 
 
 def _capture_978(run: Runner, sysfs_root: str, stdout: TextIO) -> int:

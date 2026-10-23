@@ -150,6 +150,25 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(seen[0][1], b"y\n")
         self.assertNotIn("00000001", seen[0][0])
 
+    def test_write_succeeds_when_the_hat_must_be_replugged(self):
+        def run(argv, input=None):
+            return Completed(
+                0,
+                "Configuration successfully written.\n"
+                "Please replug the device for changes to take effect.\n",
+                "",
+            )
+
+        out = StringIO()
+        code = _main(
+            ["write-uat-serial"],
+            run=run,
+            list_rtl=lambda: TWO,
+            stdout=out,
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("Reboot", out.getvalue())
+
     def test_write_refuses_when_the_uat_line_is_missing(self):
         calls = []
 

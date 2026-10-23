@@ -188,7 +188,7 @@ systemctl --user stop motorid-geofence.service
 .venv/bin/python -m flycatcher capture-978
 ```
 
-`python -m flycatcher` only prints those steps. `capture-1090` runs `timeout 15 rtl_adsb -d fly1090` and passes when a line starts with `*`. `write-uat-serial` runs `rtl_eeprom -d <index> -s fly978` only when that index's product is `FlyCatcher_UAT` and the serial is still `00000001`. `capture-978` runs `dump978-fa --sdr driver=rtlsdr,serial=fly978 --raw-stdout` and does not call `rtl_adsb`. If `fly978` is absent it exits without opening a tuner.
+`python -m flycatcher` only prints those steps. `capture-1090` runs `timeout 15 rtl_adsb -d fly1090` and passes when a line starts with `*`. `write-uat-serial` runs `rtl_eeprom -d <index> -s fly978` only when that index's product is `FlyCatcher_UAT` and the serial is still `00000001`. The new serial is stored immediately and shows up on `rtl_test -t` after a reboot. `capture-978` runs `dump978-fa --sdr driver=rtlsdr,serial=fly978 --raw-stdout` and does not call `rtl_adsb`. If `fly978` is absent it exits without opening a tuner.
 
 `dump978-fa` comes from the distro package (`dump978-fa` and `soapysdr-module-rtlsdr`). The user unit listens on `127.0.0.1:30978` and will not start until sysfs shows product `FlyCatcher_UAT` with serial `fly978`.
 
