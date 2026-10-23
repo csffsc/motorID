@@ -75,6 +75,8 @@ class SystemdUnitTests(unittest.TestCase):
             f"MOTORID_FAA_DB={DATA_RECORDING_DIR}/faa_registry.sqlite",
             service["Environment"],
         )
+        self.assertIn("DUMP1090_HOST=127.0.0.1", service["Environment"])
+        self.assertIn("DUMP1090_PORT=30003", service["Environment"])
         self.assertEqual(service["Restart"], ["on-failure"])
         self.assertEqual(unit["Install"]["WantedBy"], ["default.target"])
         blob = read_unit(GEOFENCE)

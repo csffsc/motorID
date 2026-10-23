@@ -188,27 +188,27 @@ systemctl --user stop motorid-geofence.service
 .venv/bin/python -m flycatcher capture-978
 ```
 
-`python -m flycatcher` only prints those steps. `capture-1090` runs `timeout 15 rtl_adsb -d fly1090` and passes when a line starts with `*`. `write-uat-serial` runs `rtl_eeprom -d <index> -s fly978` only when that index's product is `FlyCatcher_UAT` and the serial is still `00000001`. The new serial is stored immediately and shows up on `rtl_test -t` after a reboot. `capture-978` runs `dump978-fa --sdr driver=rtlsdr,serial=fly978 --raw-stdout` and does not call `rtl_adsb`. If `fly978` is absent it exits without opening a tuner.
+`python -m flycatcher` only prints those steps. `capture-1090` runs `timeout 15 rtl_adsb -d fly1090` and passes only when a checksum-valid DF11 or DF17 frame prints its ICAO. A `*` line that fails the checksum does not pass. `write-uat-serial` runs `rtl_eeprom -d <index> -s fly978` only when that index's product is `FlyCatcher_UAT` and the serial is still `00000001`. The new serial is stored immediately and shows up on `rtl_test -t` after a reboot. `capture-978` runs `dump978-fa --sdr driver=rtlsdr,serial=fly978 --raw-stdout` and does not call `rtl_adsb`. If `fly978` is absent it exits without opening a tuner.
 
-`dump978-fa` comes from the distro package (`dump978-fa` and `soapysdr-module-rtlsdr`). The user unit listens on `127.0.0.1:30978` and will not start until sysfs shows product `FlyCatcher_UAT` with serial `fly978`.
+`dump978-fa` comes from the distro package (`dump978-fa` and `soapysdr-module-rtlsdr`). The user unit listens on `127.0.0.1:30978` and will not start until sysfs shows product `FlyCatcher_UAT` with serial `fly978`. Do not enable `motorid-dump978.service` for the 1090 setup.
 
-readsb keeps serial `fly1090` and gains one connector, `127.0.0.1,30978,uat_in`, with SBS still on `127.0.0.1:30003`. Merge the snippet in `deploy/readsb/flycatcher.conf` into the environment file that unit already uses:
+readsb owns serial `fly1090` and publishes SBS on `127.0.0.1:30003`. The geofence unit sets `DUMP1090_HOST=127.0.0.1` and `DUMP1090_PORT=30003`. The review API does not open the radio. Merge `deploy/readsb/flycatcher.conf` into the environment file readsb already uses. That merge does not add a 978 connector.
 
 ```bash
 .venv/bin/python -m flycatcher show-readsb --file /etc/default/readsb
 .venv/bin/python -m flycatcher show-readsb --file /etc/default/readsb --write
 ```
 
-`--write` is the step that changes the file. Restart readsb with the same `systemctl` form that owns it, then:
+`--write` is the step that changes the file. Restart readsb with the same `systemctl` form that owns it, copy the geofence unit, then:
 
 ```bash
-systemctl --user start motorid-dump978.service
+cp deploy/user/motorid-geofence.service ~/.config/systemd/user/
+systemctl --user daemon-reload
 systemctl --user start motorid-geofence.service motorid-review-api.service
-systemctl --user status motorid-dump978.service motorid-geofence.service motorid-review-api.service
-journalctl --user -u motorid-dump978.service -n 50
+systemctl --user status motorid-geofence.service motorid-review-api.service
 ```
 
-A 978-only aircraft inside the fence shows up as a normal take. The review API has no new route. FIS-B weather text is not SBS, so it does not open a take.
+A few SBS lines on `127.0.0.1:30003` with a six-digit ICAO, and the same hex in `/run/readsb/aircraft.json`, are the check. Refresh the console. A 978-only aircraft still does not appear.
 
 To move the checkout onto this branch, stop both motorID units first:
 

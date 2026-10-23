@@ -115,10 +115,26 @@ class CommandTests(unittest.TestCase):
 
         def run(argv, input=None):
             seen.append((argv, input))
+            return Completed(124, "*8d4840d6202cc371c32ce0576098;\n", "")
+
+        out = StringIO()
+        self.assertEqual(_main(["capture-1090"], run=run, stdout=out), 0)
+        self.assertIn("4840d6", out.getvalue())
+        self.assertEqual(seen, [(["timeout", "15", "rtl_adsb", "-d", "fly1090"], None)])
+
+    def test_capture_1090_rejects_a_checksum_failure(self):
+        def run(argv, input=None):
             return Completed(124, "*8da4631099112233;\n", "")
 
-        self.assertEqual(_main(["capture-1090"], run=run), 0)
-        self.assertEqual(seen, [(["timeout", "15", "rtl_adsb", "-d", "fly1090"], None)])
+        self.assertEqual(_main(["capture-1090"], run=run), 3)
+
+    def test_capture_1090_accepts_a_valid_all_call(self):
+        def run(argv, input=None):
+            return Completed(124, "*5da1b2c306b148;\n", "")
+
+        out = StringIO()
+        self.assertEqual(_main(["capture-1090"], run=run, stdout=out), 0)
+        self.assertIn("a1b2c3", out.getvalue())
 
     def test_capture_1090_stays_failed_when_the_tuner_is_busy(self):
         def run(argv, input=None):
@@ -237,7 +253,8 @@ class ShippedFileTests(unittest.TestCase):
         self.assertIn('--device fly1090', text)
         self.assertIn("--net-bind-address 127.0.0.1", text)
         self.assertIn("--net-sbs-port 30003", text)
-        self.assertIn("--net-connector 127.0.0.1,30978,uat_in", text)
+        self.assertNotIn("uat_in", text)
+        self.assertNotIn("30978", text)
         self.assertNotIn("00000001", text)
         self.assertNotIn("raw_in", text)
 
@@ -253,8 +270,8 @@ class ShippedFileTests(unittest.TestCase):
             "deploy/user/motorid-dump978.service",
             "deploy/readsb/flycatcher.conf",
             "driver=rtlsdr,serial=fly978",
-            "127.0.0.1:30978",
-            "uat_in",
+            "DUMP1090_HOST=127.0.0.1",
+            "DUMP1090_PORT=30003",
         ):
             self.assertIn(snippet, text)
         self.assertNotIn("serial=00000001", text)
@@ -269,20 +286,25 @@ class ReadsbMergeTests(unittest.TestCase):
         self.assertNotIn("00000001", merged)
         self.assertIn("--net-bind-address 127.0.0.1", merged)
         self.assertIn("--net-sbs-port 30003", merged)
-        self.assertIn("--net-connector 127.0.0.1,30978,uat_in", merged)
+        self.assertNotIn("uat_in", merged)
+        self.assertNotIn("30978", merged)
         self.assertIn("--net-beast-port 30005", merged)
         self.assertIn("--gain 49.6", merged)
         self.assertNotIn("raw_in", merged)
 
-    def test_merge_replaces_a_public_bind_and_a_raw_connector(self):
-        merged = flycatcher.merge_readsb_defaults(
+    def test_merge_drops_a_978_connector_unless_asked(self):
+        source = (
             'NET_OPTIONS="--net --net-bind-address 0.0.0.0 --net-sbs-port 30003 '
             '--net-connector 127.0.0.1,30978,raw_in"\n'
         )
+        merged = flycatcher.merge_readsb_defaults(source)
         self.assertIn("--net-bind-address 127.0.0.1", merged)
-        self.assertIn("--net-connector 127.0.0.1,30978,uat_in", merged)
         self.assertNotIn("0.0.0.0", merged)
+        self.assertNotIn("30978", merged)
         self.assertNotIn("raw_in", merged)
+        asked = flycatcher.merge_readsb_defaults(source, with_uat=True)
+        self.assertIn("--net-connector 127.0.0.1,30978,uat_in", asked)
+        self.assertNotIn("raw_in", asked)
 
     def test_show_readsb_does_not_write_unless_asked(self):
         with tempfile.TemporaryDirectory() as root:
@@ -294,12 +316,14 @@ class ReadsbMergeTests(unittest.TestCase):
             out = StringIO()
             code = flycatcher.main(["show-readsb", "--file", path], stdout=out)
             self.assertEqual(code, 0)
-            self.assertIn("uat_in", out.getvalue())
+            self.assertIn("--device fly1090", out.getvalue())
+            self.assertNotIn("uat_in", out.getvalue())
             with open(path, encoding="utf-8") as handle:
                 self.assertEqual(handle.read(), before)
             code = flycatcher.main(["show-readsb", "--file", path, "--write"], stdout=out)
             self.assertEqual(code, 0)
             with open(path, encoding="utf-8") as handle:
                 written = handle.read()
-            self.assertIn("--net-connector 127.0.0.1,30978,uat_in", written)
+            self.assertIn("--net-sbs-port 30003", written)
+            self.assertNotIn("uat_in", written)
             self.assertNotEqual(written, before)

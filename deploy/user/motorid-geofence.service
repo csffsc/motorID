@@ -7,6 +7,8 @@ Type=simple
 WorkingDirectory=%h/Code/motorID
 ExecStart=%h/Code/motorID/.venv/bin/python geofence.py
 Environment=PYTHONUNBUFFERED=1
+Environment=DUMP1090_HOST=127.0.0.1
+Environment=DUMP1090_PORT=30003
 Environment=MOTORID_AUDIO_DEVICE=USB
 Environment=MOTORID_FAA_DB=/mnt/ssd/motorID_data/faa_registry.sqlite
 Restart=on-failure

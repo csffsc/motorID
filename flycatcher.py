@@ -168,12 +168,12 @@ def fly978_present(devices: list[Tuner]) -> bool:
     )
 
 
-def merge_readsb_defaults(text: str) -> str:
-    """Pin readsb to serial fly1090 and feed 978 in as uat_in on loopback SBS."""
+def merge_readsb_defaults(text: str, with_uat: bool = False) -> str:
+    """Pin readsb to serial fly1090 and loopback SBS. 978 stays off unless asked."""
     receiver = _assignment_tokens(text, "RECEIVER_OPTIONS")
     net = _assignment_tokens(text, "NET_OPTIONS")
     text = _replace_assignment(text, "RECEIVER_OPTIONS", " ".join(_receiver_tokens(receiver)))
-    text = _replace_assignment(text, "NET_OPTIONS", " ".join(_net_tokens(net)))
+    text = _replace_assignment(text, "NET_OPTIONS", " ".join(_net_tokens(net, with_uat)))
     return text
 
 
@@ -226,11 +226,17 @@ def _capture_1090(run: Runner, stdout: TextIO) -> int:
     if "usb_claim_interface error -6" in blob:
         stdout.write(f"{ADS_B_SERIAL} is busy. Stop readsb, then run capture-1090 again.\n")
         return 1
-    if _saw_mode_s(proc.stdout) or _saw_mode_s(proc.stderr):
-        stdout.write(proc.stdout)
+    addresses = _valid_addresses(proc.stdout) + _valid_addresses(proc.stderr)
+    seen: list[str] = []
+    for address in addresses:
+        if address not in seen:
+            seen.append(address)
+    if seen:
+        for address in seen:
+            stdout.write(address + "\n")
         return 0
     stdout.write(blob)
-    stdout.write("rtl_adsb printed no Mode S frame.\n")
+    stdout.write("rtl_adsb printed no checksum-valid DF11 or DF17 address.\n")
     return 3
 
 
@@ -293,17 +299,20 @@ def _require_fly978(sysfs_root: str, stdout: TextIO) -> int:
 
 def _show_readsb(rest: list[str], stdout: TextIO) -> int:
     write = False
+    with_uat = False
     path = None
     index = 0
     while index < len(rest):
         token = rest[index]
         if token == "--write":
             write = True
+        elif token == "--with-uat":
+            with_uat = True
         elif token == "--file" and index + 1 < len(rest):
             path = rest[index + 1]
             index += 1
         else:
-            stdout.write("usage: flycatcher show-readsb --file PATH [--write]\n")
+            stdout.write("usage: flycatcher show-readsb --file PATH [--write] [--with-uat]\n")
             return 2
         index += 1
     if path is None:
@@ -311,7 +320,7 @@ def _show_readsb(rest: list[str], stdout: TextIO) -> int:
     else:
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
-    merged = merge_readsb_defaults(text)
+    merged = merge_readsb_defaults(text, with_uat=with_uat)
     if not merged.endswith("\n"):
         merged += "\n"
     if write:
@@ -358,7 +367,7 @@ def _receiver_tokens(tokens: list[str]) -> list[str]:
     return rewritten
 
 
-def _net_tokens(tokens: list[str]) -> list[str]:
+def _net_tokens(tokens: list[str], with_uat: bool = False) -> list[str]:
     rewritten = []
     saw_net = False
     saw_bind = False
@@ -391,10 +400,13 @@ def _net_tokens(tokens: list[str]) -> list[str]:
             index += 2
             continue
         if token == "--net-connector" and index + 1 < len(tokens):
-            value = _uat_connector(tokens[index + 1])
-            if value == UAT_CONNECTOR:
-                saw_uat = True
-            rewritten.extend(["--net-connector", value])
+            value = tokens[index + 1]
+            if _is_uat_port(value):
+                if with_uat:
+                    rewritten.extend(["--net-connector", UAT_CONNECTOR])
+                    saw_uat = True
+            else:
+                rewritten.extend(["--net-connector", value])
             index += 2
             continue
         rewritten.append(token)
@@ -405,16 +417,14 @@ def _net_tokens(tokens: list[str]) -> list[str]:
         rewritten.extend(["--net-bind-address", "127.0.0.1"])
     if not saw_sbs:
         rewritten.extend(["--net-sbs-port", "30003"])
-    if not saw_uat:
+    if with_uat and not saw_uat:
         rewritten.extend(["--net-connector", UAT_CONNECTOR])
     return rewritten
 
 
-def _uat_connector(value: str) -> str:
+def _is_uat_port(value: str) -> bool:
     parts = value.split(",")
-    if len(parts) >= 2 and parts[1] == "30978":
-        return UAT_CONNECTOR
-    return value
+    return len(parts) >= 2 and parts[1] == "30978"
 
 
 def _assignment_tokens(text: str, name: str) -> list[str]:
@@ -456,8 +466,46 @@ def _replace_assignment(text: str, name: str, value: str) -> str:
     return f'{text}{suffix}{name}="{value}"\n'
 
 
-def _saw_mode_s(text: str) -> bool:
-    return any(line.startswith("*") and line.endswith(";") for line in text.splitlines())
+_FRAME = re.compile(r"\*([0-9A-Fa-f]+);")
+
+
+def _crc24(data: bytes) -> int:
+    crc = 0
+    for byte in data:
+        crc ^= byte << 16
+        for _ in range(8):
+            crc <<= 1
+            if crc & 0x1000000:
+                crc ^= 0x1FFF409
+            crc &= 0xFFFFFF
+    return crc
+
+
+def icao_from_mode_s(hex_text: str) -> str | None:
+    """ICAO address for a checksum-valid DF11 or DF17 frame, else None."""
+    try:
+        msg = bytes.fromhex(hex_text)
+    except ValueError:
+        return None
+    df = msg[0] >> 3
+    if df == 11 and len(msg) != 7:
+        return None
+    if df == 17 and len(msg) != 14:
+        return None
+    if df not in (11, 17):
+        return None
+    if _crc24(msg) != 0 or len(msg) < 4:
+        return None
+    return msg[1:4].hex()
+
+
+def _valid_addresses(text: str) -> list[str]:
+    found = []
+    for match in _FRAME.finditer(text):
+        address = icao_from_mode_s(match.group(1))
+        if address is not None:
+            found.append(address)
+    return found
 
 
 def _saw_uat(text: str) -> bool:
