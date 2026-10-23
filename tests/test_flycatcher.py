@@ -18,6 +18,15 @@ usb_claim_interface error -6
 Failed to open rtlsdr device #0.
 """
 
+TWO = """\
+Found 2 device(s):
+  0:  Nooelec, FlyCatcher_ADS_B, SN: fly1090
+  1:  Nooelec, FlyCatcher_UAT, SN: 00000001
+Using device 0: Generic RTL2832U OEM
+usb_claim_interface error -6
+Failed to open rtlsdr device #0.
+"""
+
 SWAPPED = """\
 Found 3 device(s):
   0:  RTLSDRBlog, Blog V4, SN: 00000001
@@ -70,6 +79,7 @@ class ParseTests(unittest.TestCase):
     def test_eeprom_index_is_the_uat_product_not_the_shared_serial(self):
         self.assertEqual(flycatcher.uat_eeprom_index(flycatcher.parse_rtl_test(LISTING)), 1)
         self.assertEqual(flycatcher.uat_eeprom_index(flycatcher.parse_rtl_test(SWAPPED)), 2)
+        self.assertEqual(flycatcher.uat_eeprom_index(flycatcher.parse_rtl_test(TWO)), 1)
 
     def test_eeprom_index_refuses_the_other_products(self):
         blog = flycatcher.parse_rtl_test(

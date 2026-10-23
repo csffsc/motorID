@@ -175,9 +175,7 @@ After a git pull that changes a unit, copy the files again and run `systemctl --
 
 ## FlyCatcher
 
-The HAT is two filtered RTL-SDR tuners. `FlyCatcher_ADS_B` serial `fly1090` is 1090ES, the same Mode S frames readsb already turns into SBS on `127.0.0.1:30003`. `FlyCatcher_UAT` is 978 MHz UAT, which `rtl_adsb` does not decode. The Blog V4 stick is still plugged in and still has serial `00000001`, and the UAT tuner shipped with that same serial. Nothing in this repo selects `00000001`.
-
-`rtl_test -t` prints the three devices and then tries device 0. `usb_claim_interface error -6` means readsb already holds `fly1090`. That list is not a frame.
+The HAT is two filtered RTL-SDR tuners. `FlyCatcher_ADS_B` serial `fly1090` is 1090ES, the same Mode S frames readsb already turns into SBS on `127.0.0.1:30003`. `FlyCatcher_UAT` is 978 MHz UAT, which `rtl_adsb` does not decode. With the Blog V4 unplugged, `rtl_test -t` lists those two and then fails to open device 0 with `usb_claim_interface error -6`, because readsb already holds `fly1090`. That list is not a frame. The UAT tuner still has serial `00000001`. The Blog V4 uses that same serial when it is plugged in, so nothing in this repo selects `00000001`.
 
 Stop the geofence first so a dropped SBS socket does not restart it mid-probe. Stop readsb with whichever `systemctl` form already shows it active (`systemctl status readsb` or `systemctl --user status readsb`). motorID units stay `systemctl --user`.
 

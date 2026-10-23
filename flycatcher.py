@@ -56,12 +56,14 @@ COMMANDS: tuple[CommandName, ...] = (
 STEPS = f"""\
 FlyCatcher probe. This command does not stop readsb and does not write an EEPROM.
 
-rtl_test -t on the Pi listed:
+rtl_test -t on the Pi, with the Blog V4 unplugged, listed:
   0  Nooelec, {ADS_B_PRODUCT}, SN: {ADS_B_SERIAL}
-  1  Nooelec, FlyCatcher_UAT, SN: {FACTORY_SERIAL}
-  2  RTLSDRBlog, Blog V4, SN: {FACTORY_SERIAL}
+  1  Nooelec, {UAT_PRODUCT}, SN: {FACTORY_SERIAL}
 
 usb_claim_interface error -6 means readsb already holds {ADS_B_SERIAL}.
+That open is not a Mode S frame. If the Blog V4 is plugged in again it
+also uses serial {FACTORY_SERIAL}, so the EEPROM write still requires
+product {UAT_PRODUCT}.
 
 1. systemctl --user stop motorid-geofence.service
    Stop readsb with the same systemctl form that already shows it active
